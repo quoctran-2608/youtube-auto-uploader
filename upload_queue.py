@@ -3,7 +3,8 @@ import calendar
 import json
 from datetime import datetime, timedelta, timezone
 
-from youtube_client import QuotaWait, quota_reason, friendly_error
+from youtube_client import ExistingUpload, QuotaWait, quota_reason, friendly_error
+from diagnostics import upload_issue
 
 UTC = timezone.utc
 
@@ -11,7 +12,7 @@ STATUS = {
     'pending': ('● Chờ tải', 'waiting'),
     'running': ('● Đang tải', 'waiting'),
     'waiting': ('● Chờ hạn mức', 'waiting'),
-    'done': ('✓ Đã tải', 'done'),
+    'done': ('✓ Đã upload', 'done'),
     'attention': ('✕ Cần kiểm tra', 'error'),
     'interrupted': ('✕ Bị gián đoạn', 'error'),
 }
@@ -77,6 +78,35 @@ class UploadQueue:
         with self.history.connection() as db:
             return [dict(x) for x in db.execute('SELECT * FROM queue_items ORDER BY id')]
 
+    def retry_failed_items(self, item_ids, channel, playlist):
+        with self.history.connection() as db:
+            items = [dict(item) for item in db.execute('SELECT * FROM queue_items WHERE channel_id=? ORDER BY id', (channel,))]
+            recorded = {row['path'] for row in db.execute('SELECT path FROM uploads WHERE channel_id=?', (channel,))}
+            active = {json.loads(item['row_json'])['path'] for item in items if item['state'] in ('pending', 'running', 'waiting')}
+            latest = {json.loads(item['row_json'])['path']: item for item in items}
+            count = 0
+            for path, item in latest.items():
+                if (item['id'] not in item_ids or item['state'] != 'attention' or path in active or path in recorded
+                        or item['history_id'] or item['playlist_id'] not in ('', playlist)
+                        or upload_issue(item['error'])[0] not in ('Kết nối bị ngắt', 'YouTube giới hạn tạm thời', 'YouTube tạm thời lỗi')):
+                    continue
+                # upload_or_resume checks the content hash, including records under other paths.
+                db.execute("UPDATE queue_items SET state='pending', error='', retry_at='' WHERE id=?", (item['id'],))
+                count += 1
+            return count
+
+    def finish_failed_item(self, item_id, record_id, client):
+        record = self.history.get(record_id)
+        if not client.channel_confirmed or record['channel_id'] != client.channel['id'] or not record['video_id']:
+            raise ValueError('Cần kết nối đúng kênh và có Video ID trước khi hoàn tất.')
+        result = client.finish(record_id)
+        if item_id:
+            state = 'done' if result['state'] == 'Uploaded' and result['verified'] else 'attention'
+            with self.history.connection() as db:
+                db.execute("UPDATE queue_items SET state=?, error=?, history_id=? WHERE id=? AND channel_id=? AND state='attention'",
+                           (state, result['error'], record_id, item_id, record['channel_id']))
+        return result
+
     def update(self, item_id, **values):
         if not values or not set(values) <= {'state', 'error', 'retry_at', 'history_id'}:
             raise ValueError('Invalid queue update')
@@ -104,6 +134,9 @@ class UploadQueue:
             self.update(item['id'], state='done' if result['state'] == 'Uploaded' and result['verified'] else 'attention',
                         error=result['error'], history_id=result['id'])
             return result
+        except ExistingUpload as error:
+            self.update(item['id'], state='attention', error=str(error), history_id=error.history_id)
+            return None
         except Exception as error:
             reason = error.reason if isinstance(error, QuotaWait) else quota_reason(error)
             if reason:
@@ -111,5 +144,11 @@ class UploadQueue:
                 retry = now + timedelta(hours=24) if reason == 'uploadLimitExceeded' else pacific_midnight_after(now)
                 self.update(item['id'], state='waiting', error=f'Giới hạn YouTube: {reason}', retry_at=retry.isoformat())
                 return None
-            self.update(item['id'], state='attention', error=friendly_error(error))
+            detail = friendly_error(error)
+            # A limit escaping upload_or_resume directly occurred outside the ambiguous transmission phase.
+            if upload_issue(detail)[0] == 'YouTube giới hạn tạm thời':
+                retry = (now or datetime.now(UTC)) + timedelta(minutes=15)
+                self.update(item['id'], state='waiting', error=detail, retry_at=retry.isoformat())
+            else:
+                self.update(item['id'], state='attention', error=detail)
             return None

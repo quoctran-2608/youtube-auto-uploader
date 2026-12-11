@@ -34,6 +34,12 @@ class PlaylistUnavailable(ValueError):
     pass
 
 
+class ExistingUpload(ValueError):
+    def __init__(self, record, detail):
+        self.history_id = record['id']
+        super().__init__(f"Video đã có trong lịch sử: {record['video_id']}. {detail}")
+
+
 def friendly_error(error):
     # Do not log HTTP URLs, headers, credentials or resumable session URIs.
     status = getattr(getattr(error, 'resp', None), 'status', None)
@@ -368,13 +374,16 @@ class YouTubeClient:
         if existing:
             if resume_existing and existing['video_id']:
                 if folder_title:
-                    self.owned_playlist(existing['playlist_id'], folder_title)
+                    try:
+                        self.owned_playlist(existing['playlist_id'], folder_title)
+                    except PlaylistUnavailable as error:
+                        raise ExistingUpload(existing, 'Playlist hiện tại khác playlist đích hoặc không khả dụng.') from error
                 elif existing['playlist_id'] != self.playlist_id:
-                    raise ValueError('Nội dung đã có Video ID nhưng dùng playlist khác. Mở Lịch sử để kiểm tra; không tải lại.')
+                    raise ExistingUpload(existing, 'Video đã được ghi ở playlist khác.')
                 progress(100, 'Đã có Video ID; chỉ kiểm tra video và hoàn tất playlist, không tải lại tệp.')
                 return self.finish(existing['id'])
             if existing['video_id']:
-                raise ValueError(f"Video đã có trong lịch sử: {existing['video_id']}. Chỉ dùng Retry playlist / kiểm tra.")
+                raise ExistingUpload(existing, 'Chỉ dùng Retry playlist / kiểm tra.')
             raise ValueError('Tệp đã có phiên upload chưa rõ kết quả. Đối chiếu YouTube Studio trước; không upload lại tự động.')
         playlist_id = self.folder_playlist(folder_title) if folder_title else self.playlist_id
         if folder_title:
@@ -406,7 +415,8 @@ class YouTubeClient:
                     self.history.release_rejected(record_id)
                     raise QuotaWait(reason) from None
                 self.history.update(record_id, state='Upload Unknown', error=friendly_error(error))
-                raise RuntimeError('Upload dừng, kết quả chưa chắc chắn. Đã chặn upload lại tệp này; kiểm tra YouTube Studio.') from None
+                raise RuntimeError('Upload dừng, kết quả chưa chắc chắn. Đã chặn upload lại tệp này; kiểm tra YouTube Studio. '
+                                   + friendly_error(error)) from None
         finally:
             media.stream().close()
         progress(100, f'Đã nhận Video ID: {video_id}; đang xác minh playlist và trạng thái.')

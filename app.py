@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 import json
+import re
 import time
 import queue
 import threading
@@ -16,7 +17,8 @@ from core import preview, read_config, read_metadata, save_preview
 from storage import History, InstanceLock, SecretStore, Settings, local_directory
 from youtube_client import YouTubeClient, friendly_error, quota_reason
 from upload_queue import UploadQueue, STATUS, estimate_remaining, pacific_midnight_after
-from diagnostics import error_advice, copy_for_inspection, delete_uploaded_files, find_uploaded_files
+from diagnostics import (upload_issue, duplicate_video_id, video_url, copy_for_inspection,
+                         delete_uploaded_files, find_uploaded_files)
 from folder_playlists import folder_title, Mp3Index, plan_history, PlaylistBatch
 from storage import fingerprint
 
@@ -132,7 +134,7 @@ class UploaderApp(PreviewApp):
         self.transfer_samples = []
         super().__init__()
         self.folder.set(self.settings.data.get('last_folder', ''))
-        self.title('YouTube Auto Uploader · v0.9.4')
+        self.title('YouTube Auto Uploader · v0.9.5')
         self.geometry('1040x700')
         self.minsize(880, 620)
         self.protocol('WM_DELETE_WINDOW', self.close)
@@ -164,6 +166,7 @@ class UploaderApp(PreviewApp):
         self.action(header, 'Cài đặt', self.show_settings, side='right')
         self.action(header, 'Lịch sử', self.show_history, side='right', padx=8)
         self.action(header, 'Hàng đợi', self.show_queue, side='right')
+        self.upload_issues_button = self.action(header, 'Lỗi upload', self.show_upload_issues, side='right', padx=8)
         self.action(header, 'Sắp playlist video cũ…', self.organize_history, side='right', padx=8)
         self.connection = tk.StringVar(value='Đang chuẩn bị kết nối…')
         ttk.Label(container, textvariable=self.connection, wraplength=960, foreground='#285b8d').pack(anchor='w', pady=(8, 3))
@@ -537,14 +540,161 @@ class UploaderApp(PreviewApp):
         return None
 
     def clip_diagnostic(self, row):
+        diagnostic = self.clip_status_index().get(row['path'])
+        return (diagnostic['error'], diagnostic['video_id']) if diagnostic else ('', '')
+
+    def clip_status_index(self):
         channel = self.status_channel_id()
-        records = [r for r in self.history.recent(channel) if r['path'] == row['path']] if channel else []
-        items = [i for i in self.upload_queue.all() if i['channel_id'] == channel and json.loads(i['row_json'])['path'] == row['path']]
-        if items and items[-1]['history_id']:
-            records = [self.history.get(items[-1]['history_id'])]
-        record = records[0] if records else {}
-        errors = list(dict.fromkeys(e for e in ((items[-1]['error'] if items else ''), record.get('error', '')) if e))
-        return '\n'.join(errors), record.get('video_id', '')
+        if not channel:
+            return {}
+        records = self.history.recent(channel)
+        by_path = {record['path']: record for record in reversed(records)}
+        by_id = {record['id']: record for record in records}
+        queued = {json.loads(item['row_json'])['path']: item for item in self.upload_queue.all() if item['channel_id'] == channel}
+        index = {}
+        for path in by_path.keys() | queued.keys():
+            item = queued.get(path, {})
+            record = by_id.get(item.get('history_id')) or by_path.get(path, {})
+            history_state, queue_state = record.get('state', ''), item.get('state', '')
+            error = '\n'.join(dict.fromkeys(e for e in (item.get('error'), record.get('error')) if e))
+            video_id = duplicate_video_id(error) or record.get('video_id', '')
+            label, tag = STATUS.get(queue_state, ('✓ Đã upload (lịch sử)', 'done')
+                if history_state == 'Uploaded' and record.get('verified') else ('✕ Cần kiểm tra', 'error'))
+            reason, advice = upload_issue(error, video_id, history_state, queue_state) if tag == 'error' else ('', '')
+            if reason:
+                label = f'✕ {reason}'
+            can_retry = reason in ('Kết nối bị ngắt', 'YouTube giới hạn tạm thời', 'YouTube tạm thời lỗi')
+            index[path] = dict(label=label, tag=tag, error=error, video_id=video_id, reason=reason, advice=advice,
+                               retry_id=item.get('id') if can_retry and queue_state == 'attention' and not record else None,
+                               queue_id=item.get('id'), record_id=record.get('id') if reason != 'Video trùng' and video_id else None)
+        return index
+
+    def show_upload_issues(self):
+        if self.busy:
+            return
+        index = self.clip_status_index()
+        groups = {}
+        for row in self.rows:
+            item = index.get(row['path'])
+            if item and item['tag'] == 'error' and row['path'] not in self.deleted_local:
+                groups.setdefault(item['reason'], []).append((row, item))
+        if not groups:
+            messagebox.showinfo('Lỗi upload', 'Thư mục đang xem không có clip đỏ.', parent=self)
+            return
+
+        dialog = tk.Toplevel(self)
+        dialog.title('Lỗi upload trong thư mục đang xem')
+        dialog.geometry('870x540')
+        dialog.transient(self)
+        panel = ttk.Frame(dialog, padding=12)
+        panel.pack(fill='both', expand=True)
+        total = sum(map(len, groups.values()))
+        ttk.Label(panel, text=f'{total} clip cần kiểm tra. Chọn một nhóm để xem cách xử lý và danh sách clip.').pack(anchor='w')
+        reasons = sorted(groups, key=lambda reason: (-len(groups[reason]), reason))
+        picker = ttk.Combobox(panel, state='readonly', values=[f'{reason} ({len(groups[reason])})' for reason in reasons])
+        picker.pack(fill='x', pady=8)
+        frame = ttk.Frame(panel)
+        frame.pack(fill='both', expand=True)
+        box = tk.Text(frame, wrap='word', padx=8, pady=8)
+        scroll = ttk.Scrollbar(frame, orient='vertical', command=box.yview)
+        box.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right', fill='y')
+        box.pack(side='left', fill='both', expand=True)
+        buttons = ttk.Frame(panel)
+        buttons.pack(fill='x', pady=(8, 0))
+
+        def current_group():
+            return groups[reasons[picker.current()]]
+
+        def retry_ids():
+            return {item['retry_id'] for _, item in current_group() if item['retry_id'] is not None}
+
+        def retry_group():
+            if self.busy or not self.ready(require_playlist=False):
+                return
+            ids = retry_ids()
+            if not messagebox.askyesno('Thử lại nhóm này',
+                f'Chuyển tối đa {len(ids)} clip về hàng đợi với cài đặt upload cũ?', parent=dialog):
+                return
+            if self.busy:
+                return
+            count = self.upload_queue.retry_failed_items(ids, self.client.channel['id'], self.client.playlist_id)
+            dialog.destroy()
+            self.refresh_statuses()
+            self.refresh_queue()
+            self.refresh_eta()
+            if not count:
+                self.info.set('Chưa có mục được đưa lại vào hàng đợi. Kiểm tra kênh, playlist và trạng thái hiện tại.')
+                return
+            paused = self.settings.data.get('queue_paused')
+            self.info.set(f'Đã đưa lại {count} clip vào hàng đợi.' + (' Hàng đợi đang tạm dừng.' if paused else ''))
+            self.kick_queue()
+
+        def finish_group():
+            if self.busy or not self.ready(require_playlist=False):
+                return
+            entries = [item for _, item in current_group() if item['record_id']]
+            if not messagebox.askyesno('Hoàn tất theo Video ID',
+                f'Kiểm tra và hoàn tất playlist của {len(entries)} mục bằng Video ID đã lưu?', parent=dialog) or self.busy:
+                return
+            dialog.destroy()
+
+            def work():
+                lines = []
+                for item in entries:
+                    result = self.upload_queue.finish_failed_item(item['queue_id'], item['record_id'], self.client)
+                    lines.append(f"{result['title']}\n{video_url(result['video_id'])}\n{result['error'] or 'Đã xác minh'}")
+                    if upload_issue(result['error'])[0] in ('Hết hạn mức YouTube', 'YouTube giới hạn tạm thời'):
+                        lines.append('YouTube đang giới hạn. Hãy thử lại phần còn lại sau.')
+                        break
+                return '\n\n'.join(lines)
+
+            def done(result):
+                self.refresh_statuses()
+                self.refresh_queue()
+                self.text_dialog('Kết quả hoàn tất theo Video ID', result)
+
+            self.run_task(work, done)
+
+        retry = ttk.Button(buttons, text='Thử lại nhóm này…', command=retry_group)
+        retry.pack(side='left')
+        finish = ttk.Button(buttons, text='Hoàn tất theo Video ID…', command=finish_group)
+        lookup = ttk.Button(buttons, text='Tìm link trùng bằng SHA-256', command=lambda: self.check_local_content(
+            [row for row, item in current_group() if not item['video_id']]))
+        studio = ttk.Button(buttons, text='Mở YouTube Studio', command=lambda: webbrowser.open('https://studio.youtube.com/'))
+        ttk.Button(buttons, text='Đóng', command=dialog.destroy).pack(side='right')
+
+        def show_group(event=None):
+            entries = current_group()
+            lines = [entries[0][1]['advice']]
+            for row, item in entries:
+                text = f"{row['filename']}\n{item['error'] or 'Lịch sử chưa có chi tiết lỗi.'}"
+                url = video_url(item['video_id'])
+                if url:
+                    text += '\n' + url
+                lines.append(text)
+            box.configure(state='normal')
+            box.delete('1.0', 'end')
+            box.insert('1.0', '\n\n'.join(lines))
+            self.link_youtube_urls(box)
+            box.configure(state='disabled')
+            for button in (retry, finish, lookup, studio):
+                button.pack_forget()
+            reason = reasons[picker.current()]
+            if retry_ids():
+                retry.configure(state='normal' if self.client.channel_confirmed else 'disabled')
+                retry.pack(side='left')
+            if any(item['record_id'] for _, item in entries):
+                finish.configure(state='normal' if self.client.channel_confirmed else 'disabled')
+                finish.pack(side='left', padx=4)
+            if reason == 'Video trùng' and any(not item['video_id'] for _, item in entries):
+                lookup.pack(side='left', padx=4)
+            if reason.startswith('Chưa rõ kết quả'):
+                studio.pack(side='left', padx=4)
+
+        picker.bind('<<ComboboxSelected>>', show_group)
+        picker.current(0)
+        show_group()
 
     def clip_menu(self, event):
         item = self.table.identify_row(event.y)
@@ -579,9 +729,23 @@ class UploaderApp(PreviewApp):
         scroll.pack(side='right', fill='y')
         box.pack(side='left', fill='both', expand=True)
         box.insert('1.0', text)
+        self.link_youtube_urls(box)
         box.configure(state='disabled')
         ttk.Button(dialog, text='Đóng', command=dialog.destroy).pack(pady=8)
         return dialog
+
+    def link_youtube_urls(self, box):
+        for tag in box.tag_names():
+            if tag.startswith('video_link_'):
+                box.tag_delete(tag)
+        value = box.get('1.0', 'end-1c')
+        for index, match in enumerate(re.finditer(r'https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}(?![A-Za-z0-9_-])', value)):
+            line = value.count('\n', 0, match.start()) + 1
+            column = match.start() - value.rfind('\n', 0, match.start()) - 1
+            tag = f'video_link_{index}'
+            box.tag_add(tag, f'{line}.{column}', f'{line}.{column + len(match[0])}')
+            box.tag_configure(tag, foreground='#175bc0', underline=True)
+            box.tag_bind(tag, '<Button-1>', lambda event, url=match[0]: webbrowser.open(url))
 
     def delete_selected(self):
         if self.busy:
@@ -651,9 +815,11 @@ class UploaderApp(PreviewApp):
         if not rows:
             return
         sections = []
+        index = self.clip_status_index()
         for row in rows:
-            error, video_id = self.clip_diagnostic(row)
-            sections.append(f"{row['title']}\nTệp: {row['path']}\nVideo ID: {video_id or 'chưa có / chưa đối chiếu nội dung'}\n\nChi tiết:\n{error or 'Chưa có lỗi ghi nhận cho đường dẫn này.'}\n\nCách xử lý:\n{error_advice(error, video_id)}")
+            item = index.get(row['path'], {})
+            identity = video_url(item.get('video_id', '')) or 'Chưa có / chưa đối chiếu Video ID'
+            sections.append(f"{row['title']}\nTệp: {row['path']}\n{identity}\n\nChi tiết:\n{item.get('error') or 'Chưa có lỗi ghi nhận cho đường dẫn này.'}\n\n{item.get('advice', '')}")
         self.text_dialog('Chi tiết clip / lỗi đã lưu', '\n\n────────\n\n'.join(sections))
 
     def copy_selected(self, all_errors=False):
@@ -671,17 +837,31 @@ class UploaderApp(PreviewApp):
             self.text_dialog('Kết quả sao chép', f'Đã sao chép {len(copied)} clip.\nTệp gốc được giữ nguyên.\n\n' + '\n'.join(copied + failures))
         self.run_task(lambda: copy_for_inspection(rows, destination), done)
 
-    def check_local_content(self):
-        rows = self.selected_rows()
-        if self.busy or not rows or not self.ready():
+    def check_local_content(self, rows=None):
+        rows = self.selected_rows() if rows is None else rows
+        channel = self.status_channel_id()
+        if self.busy or not rows:
             return
-        channel = self.client.channel['id']
+        if not channel:
+            messagebox.showinfo('Kiểm tra nội dung', 'Hãy kết nối và xác nhận kênh trước.', parent=self)
+            return
+
         def work():
             lines = []
-            for row in rows:
-                digest = fingerprint(Path(row['path']))
+            for number, row in enumerate(rows, 1):
+                self.events.put(('progress', (number - 1) * 100 / len(rows), f'Đang đối chiếu nội dung {number}/{len(rows)}…'))
+                try:
+                    digest = fingerprint(Path(row['path']))
+                except (OSError, ValueError) as error:
+                    lines.append(f"{row['title']}\n{friendly_error(error)}")
+                    continue
                 record = self.history.find(channel, digest)
-                lines.append(f"{row['title']}\n" + (f"Đã có nội dung trong lịch sử: {record['state']}\nVideo ID: {record['video_id'] or 'chưa rõ kết quả'}\nĐường dẫn cũ: {record['path']}\n{record['error']}" if record else 'Chưa có SHA-256 này trong lịch sử máy này. Điều đó không đảm bảo kênh chưa có video.'))
+                if record:
+                    identity = video_url(record['video_id']) or 'Chưa rõ kết quả upload. Hãy đối chiếu Studio.'
+                    detail = f"Nội dung khớp lịch sử: {record['state']}\n{identity}\nĐường dẫn cũ: {record['path']}\n{record['error']}"
+                else:
+                    detail = 'Chưa có nội dung trùng trong lịch sử máy này. Có thể tra cứu tiêu đề trên kênh để tìm ứng viên.'
+                lines.append(f"{row['title']}\n{detail}")
             return '\n\n'.join(lines)
         self.run_task(work, lambda result: self.text_dialog('Kiểm tra nội dung / lịch sử', result))
 
@@ -1042,23 +1222,19 @@ class UploaderApp(PreviewApp):
     def refresh_statuses(self):
         if not hasattr(self, 'table'):
             return
-        channel = self.status_channel_id()
-        states = {}
-        if channel:
-            for record in reversed(self.history.recent(channel)):
-                label = ('✓ Đã tải (lịch sử)', 'done') if record['state'] == 'Uploaded' and record['verified'] else ('✕ Cần kiểm tra', 'error')
-                states[record['path']] = label
-            for item in self.upload_queue.all():
-                if item['channel_id'] == channel:
-                    states[json.loads(item['row_json'])['path']] = STATUS.get(item['state'], ('', ''))
+        states = self.clip_status_index()
+        count = 0
         for index, tree_id in enumerate(self.table.get_children()):
             if index >= len(self.rows):
                 break
-            label, tag = states.get(self.rows[index]['path'], ('— Chưa thêm', ''))
+            item = states.get(self.rows[index]['path'], {})
+            label, tag = item.get('label', '— Chưa thêm'), item.get('tag', '')
             if self.rows[index]['path'] in self.deleted_local:
                 label, tag = 'Đã xoá trong máy', 'deleted'
             self.table.set(tree_id, 'state', label)
             self.table.item(tree_id, tags=(tag,))
+            count += tag == 'error'
+        self.upload_issues_button.configure(text=f'Lỗi upload ({count})' if count else 'Lỗi upload')
 
     def refresh_eta(self):
         from datetime import datetime, timedelta, timezone

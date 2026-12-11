@@ -1,20 +1,54 @@
 """Local diagnostics and non-destructive copies for inspection."""
 import shutil
+import re
 from pathlib import Path
 from storage import fingerprint
 from core import scan_files
 
 
-def error_advice(error, video_id=''):
-    if 'quotaExceeded' in error or 'uploadLimitExceeded' in error:
-        return 'YouTube đang giới hạn lượt tải. Giữ mục trong hàng đợi và chờ thời điểm thử lại.'
+NETWORK_ERRORS = ('connectionreseterror', 'connectionabortederror', 'brokenpipeerror',
+                  'timeouterror', 'socket.timeout', 'servernotfounderror', 'remotedisconnected',
+                  'kết nối bị ngắt', 'kết nối quá thời gian')
+
+
+def duplicate_video_id(error):
+    match = re.search(r'Video đã có trong lịch sử:\s*([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])', error)
+    return match[1] if match else ''
+
+
+def video_url(video_id):
+    return f'https://www.youtube.com/watch?v={video_id}' if re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id) else ''
+
+
+def upload_issue(error, video_id='', history_state='', queue_state=''):
+    """Return a short status and an actionable group, including for legacy errors."""
+    detail = error.casefold()
+    if 'video đã có trong lịch sử:' in detail or 'đã có video id nhưng dùng playlist khác' in detail:
+        return 'Video trùng', 'Mở link YouTube đã ghi trong lịch sử. Nếu chưa có link, bấm “Tìm link trùng bằng SHA-256” để đối chiếu nội dung tệp.'
+    if ('chưa rõ' in detail or 'chưa chắc chắn' in detail or history_state in ('Uploading', 'Upload Unknown')
+            or queue_state == 'interrupted') and not video_id:
+        cause = (' · YouTube giới hạn' if 'ratelimitexceeded' in detail or 'http 429' in detail
+                 else ' · gián đoạn mạng' if any(code in detail for code in NETWORK_ERRORS) else '')
+        return 'Chưa rõ kết quả' + cause, 'Kiểm tra YouTube Studio. Nếu tìm thấy video, dùng Lịch sử → Đối chiếu Video ID để tránh upload trùng.'
+    if any(code in detail for code in ('token hết hạn', 'invalid_grant', 'autherror', 'http 401', 'cấp quyền lại')):
+        return 'Cần kết nối lại', 'Mở Cài đặt → Cấp quyền lại / đổi kênh nếu app báo token hết hạn hoặc bị thu hồi.'
+    if any(code in detail for code in ('quotaexceeded', 'uploadlimitexceeded', 'dailylimitexceeded')):
+        return 'Hết hạn mức YouTube', 'Xem giờ thử lại trong Hàng đợi. Với mục đỏ đã có link, bấm “Hoàn tất theo Video ID” sau khi hạn mức khôi phục.'
     if video_id:
-        return 'Đã có Video ID. Dùng Thử lại / hoàn tất để kiểm tra video và playlist; app không gửi lại tệp.'
-    if any(word in error for word in ('chưa rõ', 'chưa chắc chắn', 'Unknown', 'gián đoạn')):
-        return 'Kiểm tra YouTube Studio. Nếu video đã có, mở Lịch sử và Đối chiếu Video ID. Không đổi tên hoặc chép tệp để ép tải lại.'
-    if any(word in error for word in ('invalidTitle', 'invalidDescription', 'invalidTags')):
-        return 'Kiểm tra tiêu đề, mô tả và tags trong metadata.csv rồi quét lại thư mục.'
-    return 'Kiểm tra đường dẫn tệp, mạng và kết nối YouTube. Thử lại sẽ kiểm tra SHA-256 trước; nếu đã có Video ID thì chỉ hoàn tất các bước còn thiếu.'
+        return 'Đã có video · cần kiểm tra', 'Video đã có ID. Dùng Lịch sử → Retry playlist / kiểm tra để hoàn tất playlist hoặc xác minh.'
+    if any(code in detail for code in NETWORK_ERRORS):
+        return 'Kết nối bị ngắt', 'Kiểm tra kết nối Internet. Khi mạng ổn định và app đã kết nối YouTube, có thể thử lại nhóm này. App kiểm tra nội dung theo lịch sử trước khi gửi.'
+    if 'ratelimitexceeded' in detail or 'http 429' in detail:
+        return 'YouTube giới hạn tạm thời', 'Đợi một lúc rồi thử lại các mục chưa bắt đầu upload.'
+    if 'http 503' in detail or 'backenderror' in detail:
+        return 'YouTube tạm thời lỗi', 'Đợi một lúc rồi thử lại.'
+    if any(code in detail for code in ('invalidtitle', 'invaliddescription', 'invalidtags', 'tiêu đề phải', 'mô tả tối đa')):
+        return 'Thông tin video không hợp lệ', 'Kiểm tra tiêu đề, mô tả và tags trong metadata.csv rồi quét lại thư mục.'
+    if any(code in detail for code in ('playlist', 'kênh oauth')):
+        return 'Cần kiểm tra kênh / playlist', 'Kiểm tra kênh và playlist đích trong Cài đặt hoặc Hàng đợi.'
+    if any(code in detail for code in ('tệp không', 'video không tồn tại', 'file not found', 'filenotfounderror', 'tệp đã thay đổi')):
+        return 'Không đọc được tệp', 'Kiểm tra đường dẫn và tải tệp về máy đầy đủ, sau đó quét lại thư mục.'
+    return 'Cần kiểm tra', 'Đọc chi tiết đã lưu. Nếu thiếu thông tin, kiểm tra Lịch sử và YouTube Studio trước khi thử lại.'
 
 
 def copy_for_inspection(rows, destination):

@@ -1,11 +1,11 @@
-# YouTube Auto Uploader — v0.9.4
+# YouTube Auto Uploader — v0.9.5
 
 Ứng dụng Windows để quét video, đọc metadata CSV và upload nhiều video tuần tự lên kênh YouTube của bạn. Mặc định: **Unlisted**, **Not made for kids**, playlist đã cấu hình. Không tự đặt lịch Public.
 
 ## Bắt đầu nhanh — không cần cài Python
 
 1. Mở [Releases](https://github.com/quoctran-2608/youtube-auto-uploader/releases/latest).
-2. Tải **youtube-auto-uploader-v0.9.4-windows-x64.zip** trong phần Assets. Đây là gói Windows có `.exe`; nút **Code → Download ZIP** chỉ tải mã nguồn.
+2. Tải **youtube-auto-uploader-v0.9.5-windows-x64.zip** trong phần Assets. Đây là gói Windows có `.exe`; nút **Code → Download ZIP** chỉ tải mã nguồn.
 3. Giải nén toàn bộ vào thư mục local, ví dụ `D:\YouTubeAutoUploader`. Không chạy ngay trong ZIP, không tách `.exe` khỏi thư mục `_internal`.
 4. Mở **YouTubeAutoUploader.exe**. Lần đầu, chủ kênh phải thiết lập OAuth trên máy này theo [SHARING.md](SHARING.md).
 5. Lần đầu mở **Cài đặt**: nhập email/tên playlist, nhập OAuth JSON rồi kết nối YouTube và xác nhận đúng kênh một lần.
@@ -90,6 +90,10 @@ Không có dòng CSV thì dùng tên tệp làm tiêu đề; mô tả mặc đ�
 
 ## Lỗi và chống upload trùng
 
+**Lỗi upload (N)** gom các clip đỏ trong thư mục đang xem và hiện cách xử lý. **Thử lại nhóm này…** đưa các mục lỗi mạng hoặc lỗi tạm thời đủ điều kiện về hàng đợi với cài đặt cũ. Hạn mức ngày dùng giờ chờ hiện trong hàng đợi. Lỗi giới hạn tạm thời nhận được trước khi gửi tệp sẽ thử lại sau 15 phút. Nếu chưa rõ YouTube đã nhận video chưa, mở **YouTube Studio** để đối chiếu trước. Mục đã có Video ID có thể dùng **Hoàn tất theo Video ID** để kiểm tra và hoàn tất playlist.
+
+Nhóm **Video trùng** hiện link YouTube bấm được nếu lịch sử có Video ID. Với lỗi cũ chỉ ghi playlist khác, bấm **Tìm link trùng bằng SHA-256** để đọc tệp và dò lịch sử nội dung đã upload trên máy này. Kết quả chỉ xác định được tệp có nội dung giống hệt. Khi thiếu bản ghi khớp, tùy chọn tra cứu tiêu đề trên kênh vẫn có thể đưa ra ứng viên để đối chiếu thủ công.
+
 **Tự tìm và xóa hàng loạt:** chọn thư mục cần dọn → bấm **Tự tìm & xóa clip đã tải…**. Không cần chọn dòng nào. App quét lại video trong thư mục đó và mọi thư mục con, đối chiếu SHA-256 với lịch sử tải thành công của kênh trên máy này, rồi báo số clip và dung lượng có thể giải phóng. Bạn xác nhận một lần để xóa cả nhóm hoặc hủy để giữ nguyên tất cả. Các clip chưa tải, chưa xác minh, có lỗi hoặc không đọc được sẽ được giữ lại. App nhận ra bản sao và tệp đổi tên nếu nội dung giống hệt; không tự dọn ngoài thư mục bạn chọn và không có lịch xóa tự động.
 
 **Xóa clip đang chọn:** chọn một hoặc nhiều clip tích xanh → bấm **Xóa clip đã chọn…** (hoặc chuột phải chọn lệnh xóa). Cả hai cách đều có cảnh báo xóa vĩnh viễn, không vào Thùng rác. Ngay trước khi xóa từng tệp, app kiểm tra lại SHA-256 và bản ghi `Uploaded`, Video ID, xác minh đầy đủ trên kênh này; clip không còn đủ điều kiện sẽ được giữ lại và báo lỗi.
@@ -121,7 +125,7 @@ Upload theo chunk 8 MiB bằng resumable upload, xử lý `308 Resume Incomplete
 
 ## Nâng cấp từ bản trước
 
-Tải bản Windows v0.9.4 và giải nén toàn bộ vào thư mục mới, mở `.exe` mới. Không cần chép token hoặc nhập lại credentials: app tiếp tục dùng dữ liệu ở `%LOCALAPPDATA%\YouTubeAutoUploader`. Lần đầu chuyển từ v0.2 có thể cần xác nhận kênh một lần để lưu chế độ ghi nhớ mới; các lần sau hoàn toàn tự khôi phục. Dữ liệu cá nhân chỉ nằm local, không nhúng vào gói phát hành.
+Tải bản Windows v0.9.5 và giải nén toàn bộ vào thư mục mới, mở `.exe` mới. Không cần chép token hoặc nhập lại credentials: app tiếp tục dùng dữ liệu ở `%LOCALAPPDATA%\YouTubeAutoUploader`. Lần đầu chuyển từ v0.2 có thể cần xác nhận kênh một lần để lưu chế độ ghi nhớ mới; các lần sau hoàn toàn tự khôi phục. Dữ liệu cá nhân chỉ nằm local, không nhúng vào gói phát hành.
 
 Hộp xác nhận áp dụng cho toàn bộ nhóm video đã chọn. Cài đặt kết nối không lặp lại khi token/kênh/playlist vẫn hợp lệ.
 
@@ -145,7 +149,7 @@ Không gửi thư mục này cho người khác; token DPAPI không dùng đư�
 .\.venv\Scripts\python.exe package_app.py
 ```
 
-- `build_windows.py`: gói Windows tại `dist/youtube-auto-uploader-v0.9.4-windows-x64.zip`, không kèm credentials/token/lịch sử/video.
+- `build_windows.py`: gói Windows tại `dist/youtube-auto-uploader-v0.9.5-windows-x64.zip`, không kèm credentials/token/lịch sử/video.
 - `package_app.py`: ZIP mã nguồn theo danh sách cho phép; báo cáo thiết lập cá nhân `SETUP_STATUS.md` không được publish.
 - `YouTubeAutoUploader.exe --self-check output.json`: kiểm tra offline runtime, Tkinter, SDK, DPAPI, SQLite và transport 308; không đăng nhập hoặc upload video.
 

@@ -281,7 +281,7 @@ class StartupTests(unittest.TestCase):
                 self.assertIn('Chờ hạn mức', app.eta.get())
                 app.upload_queue.update(queued['id'], state='done', retry_at='')
                 app.refresh_statuses()
-                self.assertIn('Đã tải', app.table.set(item_id, 'state'))
+                self.assertIn('Đã upload', app.table.set(item_id, 'state'))
                 app.upload_queue.update(queued['id'], state='attention')
                 app.refresh_statuses()
                 self.assertIn('Cần kiểm tra', app.table.set(item_id, 'state'))
@@ -290,11 +290,16 @@ class StartupTests(unittest.TestCase):
                 app.client.channel_confirmed = False
                 app.settings.data.update(expected_email='owner@example.com', approved_email='owner@example.com',
                                          approved_channel_id='demo')
-                for state, label in [('waiting', 'Chờ hạn mức'), ('done', 'Đã tải'), ('attention', 'Cần kiểm tra')]:
+                for state, label in [('waiting', 'Chờ hạn mức'), ('done', 'Đã upload'), ('attention', 'Cần kiểm tra')]:
                     app.upload_queue.update(queued['id'], state=state, error='Lỗi đã lưu' if state == 'attention' else '')
                     app.refresh_statuses()
                     self.assertIn(label, app.table.set(item_id, 'state'))
                 self.assertEqual(app.clip_diagnostic(row)[0], 'Lỗi đã lưu')
+                app.upload_queue.update(queued['id'], error='ConnectionResetError: old saved message')
+                app.refresh_statuses()
+                self.assertIn('Kết nối bị ngắt', app.table.set(item_id, 'state'))
+                self.assertEqual(app.upload_issues_button.cget('text'), 'Lỗi upload (1)')
+                app.show_upload_issues()
                 app.table.selection_set(item_id)
                 app.update_controls()
                 self.assertTrue(app.upload_button.instate(['disabled']))
