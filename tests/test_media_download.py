@@ -1,0 +1,67 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from media_download import MediaProcess, source_url
+
+
+TOOLS = {'yt-dlp': 'yt-dlp.exe', 'ffmpeg': 'ffmpeg.exe', 'deno': 'deno.exe'}
+
+
+class MediaTests(unittest.TestCase):
+    def test_accepts_public_channel_tabs_and_playlist_preserving_scope(self):
+        self.assertEqual(source_url('https://www.youtube.com/@Kênh/featured?si=x'),
+                         'https://www.youtube.com/@K%C3%AAnh')
+        self.assertEqual(source_url('https://www.youtube.com/@channel/shorts'),
+                         'https://www.youtube.com/@channel/shorts')
+        self.assertEqual(source_url('https://m.youtube.com/watch?v=abcdefghijk&list=PL0123456789'),
+                         'https://www.youtube.com/playlist?list=PL0123456789')
+        for url in ('https://www.youtube.com@other.example/@channel', 'https://other.example/playlist?list=PL0123456789',
+                    'https://www.youtube.com/@channel/playlists', 'https://www.youtube.com/watch?v=abcdefghijk'):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                source_url(url)
+
+    def test_scan_returns_unique_ids_and_skips_unavailable_and_live(self):
+        process = MediaProcess()
+        entries = [
+            dict(id='abcdefghijk', title='Bài giảng'), dict(id='abcdefghijk', title='Duplicate'),
+            dict(id='0123456789A', title='Restricted', availability='private'),
+            dict(id='0123456789B', title='Live', live_status='is_live'),
+            dict(id='0123456789C', title='Replay', live_status='was_live'),
+        ]
+
+        def run(command, on_line):
+            self.assertIn('--flat-playlist', command)
+            for item in entries:
+                on_line(json.dumps(item))
+            return 0
+
+        with patch.object(process, 'run', side_effect=run):
+            self.assertEqual(process.scan(TOOLS, 'https://www.youtube.com/@channel', lambda line: None),
+                             (0, {'abcdefghijk': 'Bài giảng', '0123456789C': 'Replay'}, 2))
+
+    def test_download_uses_scanned_ids_and_counts_only_confirmed_mp4(self):
+        process = MediaProcess()
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            (folder / '.youtube-download-archive.txt').write_text('youtube 0123456789A\n', encoding='utf-8')
+            path = folder / 'Bài giảng [abcdefghijk].mp4'
+            path.write_bytes(b'fixture')
+
+            def run(command, on_line):
+                batch = Path(command[-1])
+                self.assertEqual(batch.read_text(encoding='utf-8').splitlines(), [
+                    'https://www.youtube.com/watch?v=abcdefghijk',
+                    'https://www.youtube.com/watch?v=0123456789A',
+                    'https://www.youtube.com/watch?v=0123456789B'])
+                self.assertIn('--no-overwrites', command)
+                self.assertIn('--continue', command)
+                on_line('MP4DONE:abcdefghijk:' + json.dumps(str(path)))
+                on_line('ERROR: 0123456789B: Video unavailable')
+                return 1
+
+            entries = {'abcdefghijk': 'Bài giảng', '0123456789A': 'Previous', '0123456789B': 'Unavailable'}
+            with patch.object(process, 'run', side_effect=run):
+                self.assertEqual(process.download(TOOLS, folder, entries, lambda line: None), (1, 1, 1, 1))

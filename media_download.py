@@ -1,0 +1,196 @@
+"""Run yt-dlp as a separate process for public YouTube downloads."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+
+
+VIDEO_ID = re.compile(r'[A-Za-z0-9_-]{11}')
+LIST_ID = re.compile(r'[A-Za-z0-9_-]{10,}')
+TABS = {'videos', 'shorts', 'streams'}
+PACKAGES = {'yt-dlp': 'yt-dlp.yt-dlp', 'ffmpeg': 'Gyan.FFmpeg', 'deno': 'DenoLand.Deno'}
+FLAGS = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+
+
+def source_url(value):
+    error = 'Dán link kênh, tab Video/Shorts/Trực tiếp hoặc playlist YouTube.'
+    try:
+        url = urlsplit(value.strip())
+        if (url.scheme not in ('https', 'http') or url.netloc.lower() not in
+                ('youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be')):
+            raise ValueError(error)
+        query = parse_qs(url.query)
+        parts = unquote(url.path).strip('/').split('/')
+        playlist = query.get('list', [''])[0]
+        if (parts in (['watch'], ['playlist']) or url.netloc.lower() == 'youtu.be') and LIST_ID.fullmatch(playlist):
+            return f'https://www.youtube.com/playlist?list={playlist}'
+        if url.netloc.lower() == 'youtu.be':
+            raise ValueError(error)
+        if parts and re.fullmatch(r'@[\w.\-·]+', parts[0]):
+            channel, suffix = parts[:1], parts[1:]
+        elif len(parts) >= 2 and parts[0] in ('channel', 'c', 'user') and re.fullmatch(r'[\w.\-]+', parts[1]):
+            channel, suffix = parts[:2], parts[2:]
+        else:
+            raise ValueError(error)
+        if suffix and suffix != ['featured'] and (len(suffix) != 1 or suffix[0] not in TABS):
+            raise ValueError(error)
+        return 'https://www.youtube.com/' + quote('/'.join(channel + ([] if suffix == ['featured'] else suffix)), safe='@/')
+    except ValueError:
+        raise ValueError(error) from None
+
+
+def tool_path(name):
+    if os.name != 'nt':
+        return shutil.which(name)
+    # WinGet installations may not be visible in the app's inherited PATH yet.
+    import winreg
+    system = Path(os.environ.get('ProgramFiles', r'C:\Program Files'))
+    local = Path(os.environ['LOCALAPPDATA'])
+    locations = [local / 'Microsoft/WinGet/Links', system / 'WinGet/Links']
+    locations.extend(Path(part.strip('"')) for part in os.environ.get('PATH', '').split(os.pathsep) if part.strip())
+    for hive, key in ((winreg.HKEY_CURRENT_USER, 'Environment'),
+                      (winreg.HKEY_LOCAL_MACHINE, r'SYSTEM\CurrentControlSet\Control\Session Manager\Environment')):
+        try:
+            with winreg.OpenKey(hive, key) as entry:
+                value = winreg.QueryValueEx(entry, 'Path')[0]
+            locations.extend(Path(os.path.expandvars(part.strip('"'))) for part in value.split(';') if part.strip())
+        except OSError:
+            continue
+    for location in locations:
+        candidate = location / f'{name}.exe'
+        if candidate.is_absolute() and candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def command_base(tools):
+    return [tools['yt-dlp'], '--ignore-config', '--no-plugin-dirs', '--encoding', 'utf-8',
+            '--socket-timeout', '25', '--retries', '3', '--extractor-retries', '2',
+            '--no-js-runtimes', '--js-runtimes', 'deno:' + tools['deno']]
+
+
+def scan_entries(output):
+    entries = {}
+    skipped = 0
+    for item in output:
+        key = item.get('id', '')
+        if (not isinstance(key, str) or not VIDEO_ID.fullmatch(key) or
+                item.get('availability') not in (None, 'public') or
+                item.get('live_status') in ('is_upcoming', 'is_live') or
+                item.get('title') in ('[Private video]', '[Deleted video]')):
+            skipped += 1
+        elif key not in entries:
+            entries[key] = item.get('title') or key
+    return entries, skipped
+
+
+def download_args(tools, folder, batch):
+    return command_base(tools) + [
+        '--no-playlist', '--no-abort-on-error', '--no-overwrites', '--continue',
+        '--abort-on-unavailable-fragments', '--fragment-retries', '3', '--sleep-interval', '1',
+        '--match-filters', 'availability =? public & !is_live & live_status !=? is_upcoming',
+        '--ffmpeg-location', tools['ffmpeg'], '-S', 'vcodec:h264,acodec:aac',
+        '--merge-output-format', 'mp4/mkv', '--recode-video', 'mp4', '--windows-filenames',
+        '--trim-filenames', '160', '-P', str(folder), '-P', 'temp:' + str(folder / '.youtube-download-in-progress'),
+        '-o', '%(title).120B [%(id)s].%(ext)s',
+        '--download-archive', str(folder / '.youtube-download-archive.txt'),
+        '--progress', '--newline', '--progress-delta', '1',
+        '--progress-template', 'download:Đang tải %(info.id)s · %(progress._percent_str)s · %(progress._speed_str)s',
+        '--print', 'before_dl:MP4START:%(id)s',
+        '--print', 'after_move:MP4DONE:%(id)s:%(filepath)j',
+        '--batch-file', str(batch)]
+
+
+class MediaProcess:
+    def __init__(self):
+        self.cancelled = threading.Event()
+
+    def run(self, command, on_line):
+        if self.cancelled.is_set():
+            return -1
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, encoding='utf-8', errors='replace',
+                              creationflags=FLAGS, start_new_session=os.name != 'nt') as process:
+            def stop_process():
+                while process.poll() is None:
+                    if not self.cancelled.wait(.25):
+                        continue
+                    try:
+                        if os.name == 'nt':
+                            system = Path(os.environ['SystemRoot']) / 'System32/taskkill.exe'
+                            subprocess.run([str(system), '/PID', str(process.pid), '/T', '/F'], timeout=10,
+                                           capture_output=True, creationflags=FLAGS)
+                            if process.poll() is None:
+                                process.terminate()
+                        else:
+                            os.killpg(process.pid, signal.SIGTERM)
+                    except (OSError, subprocess.TimeoutExpired):
+                        if process.poll() is None:
+                            process.kill()
+                    break
+
+            threading.Thread(target=stop_process, daemon=True).start()
+            for line in process.stdout:
+                on_line(line.strip())
+            return process.wait()
+
+    def scan(self, tools, source, log):
+        entries = []
+
+        def line(text):
+            if text.startswith('{'):
+                try:
+                    item = json.loads(text)
+                except ValueError:
+                    pass
+                else:
+                    if isinstance(item, dict):
+                        entries.append(item)
+                        if len(entries) % 50 == 0:
+                            log(f'Đã đọc {len(entries)} mục…')
+                        return
+            if text:
+                log(text)
+
+        code = self.run(command_base(tools) + ['--flat-playlist', '--dump-json', '--simulate',
+                        '--yes-playlist', '--', source], line)
+        videos, skipped = scan_entries(entries)
+        return code, videos, skipped
+
+    def download(self, tools, folder, videos, log):
+        archive = folder / '.youtube-download-archive.txt'
+        prior = set(archive.read_text(encoding='utf-8').splitlines()) if archive.is_file() else set()
+        completed = set()
+
+        def line(text):
+            if text.startswith('MP4DONE:'):
+                try:
+                    _, key, encoded = text.split(':', 2)
+                    path = Path(json.loads(encoded))
+                    if (key in videos and path.resolve().parent == folder.resolve() and
+                            path.suffix.lower() == '.mp4' and path.is_file() and path.stat().st_size):
+                        completed.add(key)
+                        log(f'✓ {path.name}')
+                        return
+                except (ValueError, TypeError, OSError):
+                    pass
+            if text.startswith('MP4START:'):
+                key = text.split(':', 1)[1]
+                log(f'Bắt đầu: {videos.get(key, key)}')
+            elif text:
+                log(text)
+
+        with tempfile.TemporaryDirectory(prefix='youtube-mp4-') as temp:
+            batch = Path(temp) / 'videos.txt'
+            batch.write_text(''.join(f'https://www.youtube.com/watch?v={key}\n' for key in videos), encoding='utf-8')
+            code = self.run(download_args(tools, folder, batch), line)
+        skipped = sum(f'youtube {key}' in prior for key in videos)
+        return code, len(completed), skipped, len(videos) - len(completed) - skipped

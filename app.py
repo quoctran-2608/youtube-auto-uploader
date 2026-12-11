@@ -20,6 +20,7 @@ from upload_queue import UploadQueue, STATUS, estimate_remaining, pacific_midnig
 from diagnostics import (upload_issue, duplicate_video_id, video_url, copy_for_inspection,
                          delete_uploaded_files, find_uploaded_files)
 from folder_playlists import folder_title, Mp3Index, plan_history, PlaylistBatch
+from download_window import DownloadWindow
 from storage import fingerprint
 
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
@@ -134,7 +135,7 @@ class UploaderApp(PreviewApp):
         self.transfer_samples = []
         super().__init__()
         self.folder.set(self.settings.data.get('last_folder', ''))
-        self.title('YouTube Auto Uploader · v0.9.5')
+        self.title('YouTube Auto Uploader · v0.10.0')
         self.geometry('1040x700')
         self.minsize(880, 620)
         self.protocol('WM_DELETE_WINDOW', self.close)
@@ -168,6 +169,7 @@ class UploaderApp(PreviewApp):
         self.action(header, 'Hàng đợi', self.show_queue, side='right')
         self.upload_issues_button = self.action(header, 'Lỗi upload', self.show_upload_issues, side='right', padx=8)
         self.action(header, 'Sắp playlist video cũ…', self.organize_history, side='right', padx=8)
+        self.action(header, 'Tải MP4…', self.show_downloader, side='right')
         self.connection = tk.StringVar(value='Đang chuẩn bị kết nối…')
         ttk.Label(container, textvariable=self.connection, wraplength=960, foreground='#285b8d').pack(anchor='w', pady=(8, 3))
         self.playlist = tk.StringVar(value=self.playlist_title)
@@ -1453,9 +1455,21 @@ class UploaderApp(PreviewApp):
         if self.video_url:
             webbrowser.open(self.video_url)
 
+    def show_downloader(self):
+        window = getattr(self, 'download_window', None)
+        if window and window.winfo_exists():
+            window.lift()
+        else:
+            self.download_window = DownloadWindow(self)
+
     def close(self):
         if self.busy:
             messagebox.showinfo('Đang xử lý', 'Đợi tác vụ hoàn tất trước khi đóng để giữ kết quả upload.', parent=self)
+            return
+        downloader = getattr(self, 'download_window', None)
+        if downloader and downloader.winfo_exists() and downloader.process:
+            downloader.lift()
+            downloader.close()
             return
         self.lock.close()
         self.destroy()

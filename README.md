@@ -1,11 +1,22 @@
-# YouTube Auto Uploader — v0.9.5
+# YouTube Auto Uploader — v0.10.0
 
 Ứng dụng Windows để quét video, đọc metadata CSV và upload nhiều video tuần tự lên kênh YouTube của bạn. Mặc định: **Unlisted**, **Not made for kids**, playlist đã cấu hình. Không tự đặt lịch Public.
 
 ## Bắt đầu nhanh — không cần cài Python
 
+### Tải MP4 từ kênh hoặc playlist công khai
+
+1. Mở **Tải MP4…**. Nếu thiếu công cụ, bấm **Cài công cụ tải…** một lần để WinGet cài yt-dlp, FFmpeg và Deno. Trên máy chưa có WinGet, cài App Installer của Microsoft hoặc cài ba công cụ rồi mở lại app.
+2. Dán **link kênh** (ví dụ `https://www.youtube.com/@tenkenh`) hoặc **link playlist**, rồi bấm **Quét danh sách**. Link kênh gốc gồm các mục công khai mà yt-dlp thấy, có thể gồm Shorts và bản phát lại. Dùng tab `/videos`, `/shorts` hoặc `/streams` nếu chỉ cần một loại.
+3. Chọn thư mục đích và bấm **Tải tất cả MP4…**. App xử lý đúng danh sách đã quét. Xem số mục thành công, đã tải từ trước và các mục chưa lưu ở cuối lượt. Hãy chỉ tải nội dung mà bạn được phép tải theo điều khoản YouTube và quyền sử dụng nội dung.
+4. Nếu dừng giữa chừng, chạy lại với cùng thư mục đích. App giữ tệp đang tải trong `.youtube-download-in-progress` và dùng `.youtube-download-archive.txt` để bỏ qua ID đã ghi nhận. Nếu đã xóa hoặc chuyển MP4 ra khỏi thư mục nhưng muốn tải lại từ đầu, chọn thư mục đích khác.
+
+Tính năng tải MP4 dùng [yt-dlp](https://github.com/yt-dlp/yt-dlp) và không cần OAuth hay quota YouTube Data API của tính năng upload. Mục riêng tư, bị xóa, cần đăng nhập hoặc livestream đang phát có thể bị bỏ qua. Nếu YouTube chặn hoặc giới hạn truy cập từ máy, xem lý do trong nhật ký. Khi công cụ đã cài nhưng YouTube thay đổi, cập nhật yt-dlp qua WinGet.
+
+### Upload
+
 1. Mở [Releases](https://github.com/quoctran-2608/youtube-auto-uploader/releases/latest).
-2. Tải **youtube-auto-uploader-v0.9.5-windows-x64.zip** trong phần Assets. Đây là gói Windows có `.exe`; nút **Code → Download ZIP** chỉ tải mã nguồn.
+2. Tải **youtube-auto-uploader-v0.10.0-windows-x64.zip** trong phần Assets. Đây là gói Windows có `.exe`; nút **Code → Download ZIP** chỉ tải mã nguồn.
 3. Giải nén toàn bộ vào thư mục local, ví dụ `D:\YouTubeAutoUploader`. Không chạy ngay trong ZIP, không tách `.exe` khỏi thư mục `_internal`.
 4. Mở **YouTubeAutoUploader.exe**. Lần đầu, chủ kênh phải thiết lập OAuth trên máy này theo [SHARING.md](SHARING.md).
 5. Lần đầu mở **Cài đặt**: nhập email/tên playlist, nhập OAuth JSON rồi kết nối YouTube và xác nhận đúng kênh một lần.
@@ -125,7 +136,7 @@ Upload theo chunk 8 MiB bằng resumable upload, xử lý `308 Resume Incomplete
 
 ## Nâng cấp từ bản trước
 
-Tải bản Windows v0.9.5 và giải nén toàn bộ vào thư mục mới, mở `.exe` mới. Không cần chép token hoặc nhập lại credentials: app tiếp tục dùng dữ liệu ở `%LOCALAPPDATA%\YouTubeAutoUploader`. Lần đầu chuyển từ v0.2 có thể cần xác nhận kênh một lần để lưu chế độ ghi nhớ mới; các lần sau hoàn toàn tự khôi phục. Dữ liệu cá nhân chỉ nằm local, không nhúng vào gói phát hành.
+Tải bản Windows v0.10.0 và giải nén toàn bộ vào thư mục mới, mở `.exe` mới. Không cần chép token hoặc nhập lại credentials: app tiếp tục dùng dữ liệu ở `%LOCALAPPDATA%\YouTubeAutoUploader`. Lần đầu chuyển từ v0.2 có thể cần xác nhận kênh một lần để lưu chế độ ghi nhớ mới; các lần sau hoàn toàn tự khôi phục. Dữ liệu cá nhân chỉ nằm local, không nhúng vào gói phát hành.
 
 Hộp xác nhận áp dụng cho toàn bộ nhóm video đã chọn. Cài đặt kết nối không lặp lại khi token/kênh/playlist vẫn hợp lệ.
 
@@ -149,7 +160,7 @@ Không gửi thư mục này cho người khác; token DPAPI không dùng đư�
 .\.venv\Scripts\python.exe package_app.py
 ```
 
-- `build_windows.py`: gói Windows tại `dist/youtube-auto-uploader-v0.9.5-windows-x64.zip`, không kèm credentials/token/lịch sử/video.
+- `build_windows.py`: gói Windows tại `dist/youtube-auto-uploader-v0.10.0-windows-x64.zip`, không kèm credentials/token/lịch sử/video.
 - `package_app.py`: ZIP mã nguồn theo danh sách cho phép; báo cáo thiết lập cá nhân `SETUP_STATUS.md` không được publish.
 - `YouTubeAutoUploader.exe --self-check output.json`: kiểm tra offline runtime, Tkinter, SDK, DPAPI, SQLite và transport 308; không đăng nhập hoặc upload video.
 
