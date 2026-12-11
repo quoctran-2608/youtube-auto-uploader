@@ -135,13 +135,14 @@ class UploaderApp(PreviewApp):
         self.transfer_samples = []
         super().__init__()
         self.folder.set(self.settings.data.get('last_folder', ''))
-        self.title('YouTube Auto Uploader · v0.10.0')
+        self.title('YouTube Auto Uploader · v0.11.0')
         self.geometry('1040x700')
         self.minsize(880, 620)
         self.protocol('WM_DELETE_WINDOW', self.close)
         self.after(100, self.drain)
         self.after(300, self.startup)
         self.queue_timer = self.after(1500, self.queue_tick)
+        self.after(1800, self.start_download_schedule)
 
     def action(self, parent, text, command, **pack):
         button = ttk.Button(parent, text=text, command=command)
@@ -1458,9 +1459,21 @@ class UploaderApp(PreviewApp):
     def show_downloader(self):
         window = getattr(self, 'download_window', None)
         if window and window.winfo_exists():
+            window.deiconify()
             window.lift()
         else:
             self.download_window = DownloadWindow(self)
+
+    def start_download_schedule(self):
+        path = self.local / 'download-sources.json'
+        if path.is_file() and not (getattr(self, 'download_window', None) and self.download_window.winfo_exists()):
+            try:
+                sources = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                return
+            if any(source.get('hours') for source in sources.values()):
+                self.download_window = DownloadWindow(self)
+                self.download_window.withdraw()
 
     def close(self):
         if self.busy:

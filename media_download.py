@@ -113,7 +113,7 @@ class MediaProcess:
     def __init__(self):
         self.cancelled = threading.Event()
 
-    def run(self, command, on_line):
+    def run(self, command, on_line, stop_when=None):
         if self.cancelled.is_set():
             return -1
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -121,7 +121,7 @@ class MediaProcess:
                               creationflags=FLAGS, start_new_session=os.name != 'nt') as process:
             def stop_process():
                 while process.poll() is None:
-                    if not self.cancelled.wait(.25):
+                    if not self.cancelled.wait(.25) and not (stop_when and stop_when()):
                         continue
                     try:
                         if os.name == 'nt':
@@ -141,6 +141,98 @@ class MediaProcess:
             for line in process.stdout:
                 on_line(line.strip())
             return process.wait()
+
+    def scan_catalog(self, tools, source, log):
+        from media_library import build_catalog
+
+        def read(url):
+            results = []
+            errors = []
+
+            def line(text):
+                if text.startswith('{'):
+                    try:
+                        results.append(json.loads(text))
+                        return
+                    except ValueError:
+                        pass
+                if text:
+                    log(text)
+                    errors.append(text.casefold())
+
+            code = self.run(command_base(tools) + ['--flat-playlist', '--dump-single-json',
+                            '--simulate', '--yes-playlist', '--', url], line)
+            if not code and results:
+                return results[-1]
+            if url.endswith('/playlists') and any('does not have a playlists tab' in error for error in errors):
+                return {}
+            return None
+
+        return build_catalog(source, read, log, self.cancelled.is_set)
+
+    def download_one(self, tools, stage, key, height, log, reserve):
+        from media_library import LowSpace
+
+        if not VIDEO_ID.fullmatch(key):
+            raise ValueError('Video ID không hợp lệ.')
+        path = stage / f'{key}.mp4'
+        with tempfile.TemporaryDirectory(prefix='youtube-mp4-') as temp:
+            batch = Path(temp) / 'video.txt'
+            batch.write_text(f'https://www.youtube.com/watch?v={key}\n', encoding='utf-8')
+            args = download_args(tools, stage, batch) + ['--no-download-archive', '-o',
+                    f'{key}.%(ext)s', '--no-quiet', '--progress-template',
+                    'download:%(progress._percent_str)s · %(progress._speed_str)s · %(progress._total_bytes_str)s · ETA %(progress._eta_str)s']
+            if height:
+                args += ['-f', f'bv*[height<={height}]+ba/b[height<={height}]']
+            error = ''
+            low_space = False
+
+            def watch():
+                nonlocal low_space
+                try:
+                    low_space = shutil.disk_usage(stage).free < reserve
+                except OSError:
+                    return False
+                return low_space
+
+            def line(value):
+                nonlocal error
+                if value.startswith('ERROR:') or 'does not pass filter' in value or 'does not match filter' in value:
+                    error = value
+                if value and not value.startswith(('MP4START:', 'MP4DONE:')):
+                    log(value)
+
+            code = self.run(args, line, watch)
+        if low_space or 'no space left' in error.lower() or 'not enough space' in error.lower():
+            raise LowSpace()
+        if self.cancelled.is_set():
+            return None, 'Đã tạm dừng'
+        if not code and path.is_file() and path.stat().st_size:
+            return path, ''
+        if any(word in error.lower() for word in ('private video', 'video unavailable', 'has been removed',
+                                                  'does not pass filter', 'does not match filter', 'members-only')):
+            log(error)
+            return None, 'unavailable'
+        return None, error or 'yt-dlp chưa tạo được tệp MP4.'
+
+    def verify_mp4(self, tools, path, expected_duration):
+        lines = []
+        code = self.run([tools['ffprobe'], '-v', 'error', '-protocol_whitelist', 'file,crypto,data',
+                         '-show_entries', 'format=format_name,duration:stream=codec_type,width,height,channels',
+                         '-of', 'json', str(path)], lines.append)
+        if code:
+            return False
+        try:
+            data = json.loads('\n'.join(lines))
+            duration = float(data['format']['duration'])
+            video = any(stream['codec_type'] == 'video' and stream.get('width', 0) > 0
+                        and stream.get('height', 0) > 0 for stream in data['streams'])
+            audio = any(stream['codec_type'] == 'audio' and stream.get('channels', 0) > 0
+                        for stream in data['streams'])
+            return ('mp4' in data['format']['format_name'].split(',') and video and audio and duration > 0
+                    and (not expected_duration or abs(expected_duration - duration) <= max(4, expected_duration * .03)))
+        except (ValueError, KeyError, TypeError):
+            return False
 
     def scan(self, tools, source, log):
         entries = []
