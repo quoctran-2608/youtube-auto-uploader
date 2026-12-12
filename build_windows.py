@@ -23,6 +23,10 @@ def build():
     for name in ['config.json', 'metadata.csv', 'README.md', 'SHARING.md', 'README_FIRST.txt', 'DOWNLOAD_TOOLS.md']:
         shutil.copyfile(ROOT / name, folder / name)
     stage_download_tools(folder / 'tools', ROOT / 'build' / 'download-tools')
+    return archive_windows(folder)
+
+
+def archive_windows(folder):
     # PyInstaller output is generated in its own directory; never copy AppData.
     archive_path = ROOT / 'dist' / 'youtube-auto-uploader-v0.11.1-windows-x64.zip'
     with ZipFile(archive_path, 'w', ZIP_DEFLATED, compresslevel=3) as archive:
