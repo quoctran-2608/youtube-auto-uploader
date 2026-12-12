@@ -9,7 +9,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from media_download import MediaProcess, PACKAGES, source_url, tool_path
+from media_download import APP_ROOT, MediaProcess, download_tool_paths, source_url, update_bundled_ytdlp
 from media_library import DownloadJob, DownloadLibrary, QUALITIES, MIB, RESERVE, estimate_bytes
 from storage import atomic_write
 
@@ -50,14 +50,13 @@ class DownloadWindow(tk.Toplevel):
         ttk.Button(folder_bar, text='Chọn thư mục…', command=self.choose_folder).pack(side='left', padx=(8, 0))
         actions = ttk.Frame(panel)
         actions.pack(fill='x')
-        self.install_button = ttk.Button(actions, text='Cài công cụ tải…', command=self.install)
         self.scan_button = ttk.Button(actions, text='Quét danh sách', command=self.scan)
         self.download_button = ttk.Button(actions, text='Tải tất cả…', command=self.download)
         self.selected_button = ttk.Button(actions, text='Tải mục chọn…', command=lambda: self.download(True))
         self.quality = tk.StringVar(value=app.settings.data.get('download_quality', 'Tối đa 1080p'))
         self.quality_box = ttk.Combobox(actions, textvariable=self.quality, values=list(QUALITIES), state='readonly', width=17)
         self.stop_button = ttk.Button(actions, text='Tạm dừng', command=self.stop)
-        for button in (self.install_button, self.scan_button, self.quality_box, self.download_button, self.selected_button, self.stop_button):
+        for button in (self.scan_button, self.quality_box, self.download_button, self.selected_button, self.stop_button):
             button.pack(side='left', padx=(0, 7))
         queue_actions = ttk.Frame(panel)
         queue_actions.pack(fill='x', pady=(6, 0))
@@ -65,7 +64,7 @@ class DownloadWindow(tk.Toplevel):
         self.retry_button = ttk.Button(queue_actions, text='Tải lại mục lỗi', command=self.retry)
         self.cancel_button = ttk.Button(queue_actions, text='Hủy phần còn lại…', command=self.cancel_job)
         self.audit_button = ttk.Button(queue_actions, text='Kiểm tra kho', command=self.audit)
-        self.update_button = ttk.Button(queue_actions, text='Cập nhật yt-dlp…', command=lambda: self.install(update=True))
+        self.update_button = ttk.Button(queue_actions, text='Cập nhật yt-dlp…', command=self.update_engine)
         for button in (self.resume_button, self.retry_button, self.cancel_button, self.audit_button, self.update_button):
             button.pack(side='left', padx=(0, 7))
         ttk.Label(panel, textvariable=self.summary, wraplength=780).pack(fill='x', pady=(10, 5))
@@ -122,7 +121,6 @@ class DownloadWindow(tk.Toplevel):
 
     def update_buttons(self):
         busy = self.process is not None
-        self.install_button.configure(state='disabled' if busy else 'normal')
         self.update_button.configure(state='disabled' if busy else 'normal')
         self.audit_button.configure(state='disabled' if busy else 'normal')
         self.scan_button.configure(state='disabled' if busy else 'normal')
@@ -152,13 +150,10 @@ class DownloadWindow(tk.Toplevel):
             self.render()
 
     def tools(self):
-        tools = {name: tool_path(name) for name in PACKAGES}
-        if tools['ffmpeg']:
-            sibling = Path(tools['ffmpeg']).with_name('ffprobe.exe' if Path(tools['ffmpeg']).suffix.lower() == '.exe' else 'ffprobe')
-            tools['ffprobe'] = str(sibling) if sibling.is_file() else tool_path('ffprobe')
+        tools = download_tool_paths(self.app.local)
         missing = [name for name, path in tools.items() if not path]
         if missing:
-            self.status.set(f"Thiếu {', '.join(missing)}. Chọn Cài công cụ tải… để thiết lập.")
+            self.status.set(f"Thiếu {', '.join(missing)}. Giải nén toàn bộ bản Windows và giữ thư mục tools cạnh file EXE.")
             return None
         return tools
 
@@ -207,40 +202,23 @@ class DownloadWindow(tk.Toplevel):
             self.log.configure(state='disabled')
         self.drain_timer = self.after(100, self.drain)
 
-    def install(self, update=False):
-        winget = tool_path('winget')
-        if not winget:
-            self.status.set('Không thấy WinGet. Cài Trình cài đặt ứng dụng của Microsoft hoặc cài yt-dlp, FFmpeg và Deno rồi mở lại app.')
+    def update_engine(self):
+        if not (APP_ROOT / 'tools' / 'yt-dlp.exe').is_file():
+            self.status.set('Cập nhật trong app cần gói Windows có sẵn yt-dlp. Với bản mã nguồn, cập nhật yt-dlp theo cách bạn đã cài.')
             return
-        prompt = ('WinGet sẽ cập nhật yt-dlp từ kho winget.' if update else
-                  'WinGet sẽ cài yt-dlp, FFmpeg và Deno còn thiếu từ kho winget.')
-        if not messagebox.askokcancel('Công cụ tải MP4', prompt + ' Tiếp tục để chấp nhận điều khoản của các gói.', parent=self):
-            return
-
-        def work(process, log):
-            for name, package in (('yt-dlp', PACKAGES['yt-dlp']),) if update else PACKAGES.items():
-                installed = tool_path(name)
-                if process.cancelled.is_set() or (installed and not update):
-                    continue
-                action = 'upgrade' if update and installed else 'install'
-                log(f'WinGet: {action} {name}…')
-                code = process.run([winget, action, '--id', package, '--exact', '--source', 'winget',
-                                    '--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity'], log)
-                if code:
-                    log(f'WinGet trả mã {code} cho {name}. Xem kết quả ở trên.')
-                    if update:
-                        return False
-            return True
+        local = self.app.local
+        engine = download_tool_paths(local)['yt-dlp']
 
         def done(success, cancelled):
-            if cancelled:
-                self.status.set('Đã dừng thiết lập. Có thể bấm Cài công cụ tải… để tiếp tục phần còn thiếu.')
-            elif success and self.tools():
-                self.status.set('Công cụ đã sẵn sàng. Bấm Quét danh sách.')
-            elif update:
-                self.status.set('Xem kết quả cập nhật trong nhật ký.')
+            if success:
+                self.status.set('yt-dlp đã sẵn sàng. Bấm Quét danh sách.')
+            elif cancelled:
+                self.status.set('Đã dừng cập nhật yt-dlp.')
+            else:
+                self.status.set('Cập nhật chưa hoàn tất. Xem nhật ký bên dưới.')
 
-        self.run('Đang thiết lập công cụ tải…', work, done)
+        self.run('Đang kiểm tra cập nhật yt-dlp…',
+                 lambda process, log: update_bundled_ytdlp(process, local, engine, log), done)
 
     def scan(self, scheduled_source=None):
         try:

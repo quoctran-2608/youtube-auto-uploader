@@ -1,6 +1,6 @@
-YOUTUBE AUTO UPLOADER v0.11.0 — WINDOWS
+YOUTUBE AUTO UPLOADER v0.11.1 — WINDOWS
 
-TẢI MP4: Tải MP4… > Cài công cụ tải… nếu được yêu cầu > dán link kênh hoặc
+TẢI MP4: Giữ thư mục tools cạnh EXE. Mở Tải MP4… > dán link kênh hoặc
 playlist công khai > Quét danh sách > chọn thư mục và chất lượng > Tải tất cả…
 hoặc Tải mục chọn… Hàng đợi lưu qua lần đóng app, mở lại rồi bấm Tiếp tục.
 Kiểm tra kho để tìm MP4 bị thiếu/hỏng. Lưu / đặt lịch… để kiểm tra video mới khi app mở.

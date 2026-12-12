@@ -1,16 +1,56 @@
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from media_download import MediaProcess, source_url
+from media_download import MediaProcess, download_tool_paths, source_url, update_bundled_ytdlp
 
 
 TOOLS = {'yt-dlp': 'yt-dlp.exe', 'ffmpeg': 'ffmpeg.exe', 'deno': 'deno.exe'}
 
 
 class MediaTests(unittest.TestCase):
+    def test_portable_bundle_works_without_system_tools(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bundled = root / 'app' / 'tools'
+            bundled.mkdir(parents=True)
+            local = root / 'data'
+            local.mkdir()
+            ending = '.exe' if os.name == 'nt' else ''
+            for name in ('yt-dlp', 'ffmpeg', 'ffprobe', 'deno'):
+                (bundled / (name + ending)).touch()
+            with patch('media_download.tool_path', side_effect=AssertionError('System tool lookup')):
+                tools = download_tool_paths(local, bundled.parent)
+            self.assertEqual({Path(path).parent for path in tools.values()}, {bundled})
+
+    def test_failed_update_preserves_previous_engine_then_uses_valid_update(self):
+        from unittest.mock import MagicMock
+
+        with tempfile.TemporaryDirectory() as temp:
+            local = Path(temp)
+            directory = local / 'download-tools'
+            directory.mkdir()
+            engine = directory / 'yt-dlp.exe'
+            engine.write_bytes(b'previous')
+            process = MediaProcess()
+            process.run = MagicMock(return_value=1)
+            self.assertFalse(update_bundled_ytdlp(process, local, engine, lambda text: None))
+            self.assertEqual(engine.read_bytes(), b'previous')
+
+            def run(command, log):
+                if '--update' in command:
+                    Path(command[0]).write_bytes(b'new release')
+                else:
+                    log('2026.12.06')
+                return 0
+
+            process.run.side_effect = run
+            self.assertTrue(update_bundled_ytdlp(process, local, engine, lambda text: None))
+            self.assertEqual(engine.read_bytes(), b'new release')
+
     def test_accepts_public_channel_tabs_and_playlist_preserving_scope(self):
         self.assertEqual(source_url('https://www.youtube.com/@Kênh/featured?si=x'),
                          'https://www.youtube.com/@K%C3%AAnh')

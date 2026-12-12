@@ -8,6 +8,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -16,7 +17,8 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 VIDEO_ID = re.compile(r'[A-Za-z0-9_-]{11}')
 LIST_ID = re.compile(r'[A-Za-z0-9_-]{10,}')
 TABS = {'videos', 'shorts', 'streams'}
-PACKAGES = {'yt-dlp': 'yt-dlp.yt-dlp', 'ffmpeg': 'Gyan.FFmpeg', 'deno': 'DenoLand.Deno'}
+DOWNLOAD_TOOLS = ('yt-dlp', 'ffmpeg', 'ffprobe', 'deno')
+APP_ROOT = Path(sys.executable if getattr(sys, 'frozen', False) else __file__).resolve().parent
 FLAGS = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
 
 
@@ -69,6 +71,39 @@ def tool_path(name):
         if candidate.is_absolute() and candidate.is_file():
             return str(candidate)
     return None
+
+
+def download_tool_paths(local, root=None):
+    root = APP_ROOT if root is None else root
+    tools = {}
+    for name in DOWNLOAD_TOOLS:
+        executable = name + ('.exe' if os.name == 'nt' else '')
+        candidates = [root / 'tools' / executable]
+        if name == 'yt-dlp':
+            candidates.insert(0, local / 'download-tools' / executable)
+        tools[name] = next((str(path) for path in candidates if path.is_file()), None) or tool_path(name)
+    if not tools['ffprobe'] and tools['ffmpeg']:
+        sibling = Path(tools['ffmpeg']).with_name('ffprobe.exe' if os.name == 'nt' else 'ffprobe')
+        if sibling.is_file():
+            tools['ffprobe'] = str(sibling)
+    return tools
+
+
+def update_bundled_ytdlp(process, local, engine, log):
+    directory = local / 'download-tools'
+    directory.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=directory) as temporary:
+        stage = Path(temporary) / 'yt-dlp.exe'
+        shutil.copyfile(engine, stage)
+        code = process.run([str(stage), '--ignore-config', '--no-plugin-dirs', '--update'], log)
+        if code or process.cancelled.is_set():
+            return False
+        version = []
+        code = process.run([str(stage), '--ignore-config', '--no-plugin-dirs', '--version'], version.append)
+        if code or process.cancelled.is_set() or not any(re.fullmatch(r'\d{4}\.\d{2}\.\d{2}(?:\.\d+)?', value) for value in version):
+            return False
+        stage.replace(directory / 'yt-dlp.exe')
+        return True
 
 
 def command_base(tools):
