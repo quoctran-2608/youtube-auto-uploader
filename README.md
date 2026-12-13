@@ -1,29 +1,29 @@
-# YouTube Auto Uploader — v0.11.2
+# YouTube Auto Uploader — v0.12.0
 
 Ứng dụng Windows để quét video, đọc metadata CSV và upload nhiều video tuần tự lên kênh YouTube của bạn. Mặc định: **Unlisted**, **Not made for kids**, playlist đã cấu hình. Không tự đặt lịch Public.
 
 ## Bắt đầu nhanh — không cần cài Python
 
-### Tải MP4 từ kênh hoặc playlist công khai
+### Tải MP4, MP3 và SRT từ YouTube
 
-1. Giải nén toàn bộ gói Windows x64, giữ thư mục `tools` cạnh EXE, rồi mở **Tải MP4…**. Gói này đi kèm yt-dlp, FFmpeg, FFprobe và Deno. Nếu chạy từ mã nguồn, đặt các công cụ vào `tools` cạnh `app.py` hoặc cài vào PATH. Xem [nguồn và giấy phép](DOWNLOAD_TOOLS.md).
-2. Dán **link kênh** (ví dụ `https://www.youtube.com/@tenkenh`) hoặc **link playlist**, rồi bấm **Quét danh sách**. Link kênh gốc quét video thường, Shorts, bản phát lại livestream và các playlist công khai tìm được từ tab Playlist của kênh. Link playlist riêng giữ thứ tự gốc. App báo playlist không đọc được và mục không khả dụng. Dùng tab `/videos`, `/shorts` hoặc `/streams` nếu chỉ cần một loại.
-3. Chọn thư mục đích, chất lượng tối đa rồi bấm **Tải tất cả…** hoặc chọn một số dòng và bấm **Tải mục chọn…**. Hộp xác nhận cho biết dung lượng ước tính theo thời lượng và chất lượng, số mục chưa có thời lượng và dung lượng ổ còn trống. Ước tính chưa tính phần ghép/chuyển đổi hoặc các bản sao nếu ổ không hỗ trợ hard link. App tạm dừng khi chỗ trống dưới khoảng 256 MB trong quá trình tải. Hãy chỉ tải nội dung mà bạn được phép tải.
-4. **Tạm dừng** giữ phần tải dở. Sau khi mở lại ứng dụng, mở **Tải MP4… → Tiếp tục** để chạy phần còn lại với thư mục và chất lượng đã lưu. Mục tải lỗi được ghi riêng và bạn có thể bấm **Tải lại mục lỗi**. Tiếp tục từ byte cũ tùy khả năng nối tiếp của nguồn.
-5. MP4 được xác minh có hình, tiếng và thời lượng bằng FFprobe. Thư mục đích có các thư mục **Tên kênh → Tên playlist** với tên video đánh số theo thứ tự. Video không nằm trong playlist đã quét đặt ở **Ngoài playlist**. App giữ một bản MP4 theo Video ID trong `.youtube-library`, dùng hard link ở ổ hỗ trợ và bản sao ở ổ không hỗ trợ. Cùng Video ID đã lưu sẽ được dùng lại, kể cả khi bạn chọn chất lượng khác cho đợt sau.
-6. **Kiểm tra kho** đối chiếu checksum để tìm tệp bị đổi, thiếu hoặc hỏng. Muốn đồng bộ bổ sung, quét lại và bấm **Tải tất cả…** với cùng thư mục đích. App dùng lại bản đã lưu, tạo đường dẫn theo tên và thứ tự mới, rồi bổ sung video còn thiếu. Các đường dẫn cũ vẫn được giữ. Tệp trùng tên có nội dung khác được đổi đuôi `.backup` khi cần tạo lại đường dẫn. Nếu ổ hỗ trợ hard link, bản v0.10.0 có thể được nhập lại từ MP4 khớp ID đã ghi trong archive sau khi qua FFprobe.
+1. Giải nén toàn bộ gói Windows x64, giữ thư mục `tools` cạnh EXE, rồi mở **Tải từ YouTube…**. Gói này đi kèm yt-dlp, FFmpeg, FFprobe và Deno. Nếu chạy từ mã nguồn, đặt các công cụ vào `tools` cạnh `app.py` hoặc cài vào PATH. Xem [nguồn và giấy phép](DOWNLOAD_TOOLS.md).
+2. Dán link **video**, **playlist** hoặc **kênh** rồi bấm **Quét danh sách**. Link kênh gốc quét video thường, Shorts, bản phát lại livestream và các playlist công khai tìm được. Playlist giữ thứ tự gốc. Dùng tab `/videos`, `/shorts` hoặc `/streams` nếu chỉ cần một loại.
+3. Chọn thư mục lưu và tích các định dạng cần tải. **MP4** được chọn sẵn trên máy chưa thiết lập. **MP3** mặc định 128 kbps và được tạo từ MP4 hợp lệ đã có trong kho nếu tìm thấy. **SRT** mặc định theo ngôn ngữ gốc, ưu tiên bản chính thức rồi đến phụ đề tự động đúng ngôn ngữ nếu đã bật. Với **Ngôn ngữ khác**, nhập mã như `ja`, `fr` hoặc `zh-Hant`. **Tất cả phụ đề chính thức** lấy các track do kênh cung cấp. App lưu SRT thành tệp riêng, dùng SRT trực tiếp hoặc chuyển từ WebVTT.
+4. Bấm **Tải tất cả…** hoặc chọn dòng và bấm **Tải mục chọn…**. Chỉ tải nội dung bạn được phép lưu. Khi ổ đĩa sắp đầy, app giữ hàng đợi và hiện thông báo. **Tạm dừng → Tiếp tục** dùng lại cấu hình lượt tải. MP4 và audio có thể tiếp tục từ phần đã tải nếu nguồn hỗ trợ. **Thử lại lỗi** cho phép chọn riêng MP4, MP3 hoặc SRT. Khi YouTube giới hạn phụ đề, app hiện thời điểm có thể tiếp tục SRT. Các mục MP4 và MP3 tiếp tục xử lý.
+5. App xác minh sản phẩm trước khi lưu. Các tệp của cùng video có chung tên và số thứ tự trong **Tên kênh → Tên playlist**. SRT có đuôi ngôn ngữ, ví dụ `.vi.srt` hoặc `.vi.auto.srt`. MP3 ngoài 128 kbps thêm bitrate, ví dụ `.192k.mp3`. Nếu đã biết chất lượng yêu cầu của MP4 trong kho và bạn chọn mức khác, app tạo tệp biến thể riêng. MP4 từ phiên bản cũ thiếu thông tin chất lượng được dùng lại. Các playlist dùng hard link khi ổ hỗ trợ và bản sao khi ổ không hỗ trợ.
+6. **Bổ sung tệp thiếu…** kiểm tra lại từng định dạng được chọn trong cùng thư mục kho và dùng lại sản phẩm còn hợp lệ. **Kiểm tra kho** đối chiếu checksum để tìm tệp thiếu hoặc bị thay đổi. Khi quét lại, app có thể bổ sung đường dẫn theo playlist và thứ tự mới. Các đường dẫn cũ được giữ.
 7. **Lưu / đặt lịch…** lưu link và tùy chọn kiểm tra video mới theo số giờ. Lịch kiểm tra khi ứng dụng đang mở và máy đang hoạt động. Nó ghi số video mới tìm thấy trong danh sách nguồn đã lưu. Việc tải bắt đầu khi bạn bấm tải hoặc tiếp tục.
 
-Khung **Hàng đợi MP4** hiện tên video đang chạy, số mục đã xử lý và tiến độ của luồng đang tải, kèm tốc độ và thời gian còn lại khi yt-dlp có số liệu. Một video có thể tải hình và tiếng riêng trước khi ghép. Dòng chỉ hiện **Đã tải MP4** sau khi app kiểm tra và lưu tệp. Bấm **Đến video đang tải** để tìm dòng tương ứng, hoặc lọc **Cần kiểm tra** và nhấp đúp vào video để đọc lý do lỗi. **Nhật ký kỹ thuật** mở khi cần xem đầu ra của công cụ.
+**Hàng đợi tải** hiện định dạng đang chạy, kết quả riêng từng định dạng và tiến độ khi yt-dlp có số liệu. Bấm **Đến video đang tải** để tìm dòng tương ứng. Nhấp đúp một video để đọc kết quả từng định dạng và track phụ đề, hoặc lọc **Cần kiểm tra** để xem các mục cần xử lý.
 
 **Lịch sử tải** lưu từng lượt tải cùng thư mục, chất lượng và kết quả theo Video ID trên máy. Bạn có thể xem lại khi đổi thư mục hoặc mở lại ứng dụng. Khi nâng cấp, app giữ lượt đang lưu của bản cũ. Những lượt đã bị thay thế ở các bản trước không có dữ liệu để khôi phục.
 
-Tính năng tải MP4 dùng [yt-dlp](https://github.com/yt-dlp/yt-dlp) và không cần OAuth hay quota YouTube Data API của tính năng upload. Mục riêng tư, bị xóa, cần đăng nhập hoặc livestream đang phát có thể bị bỏ qua. Nếu YouTube chặn hoặc giới hạn truy cập từ máy, xem lý do trong nhật ký. Bấm **Cập nhật yt-dlp…** để app lấy bản mới bằng trình cập nhật của yt-dlp và lưu trong AppData. Thao tác này giữ nguyên bản đi kèm.
+Tính năng tải dùng [yt-dlp](https://github.com/yt-dlp/yt-dlp) và không cần OAuth hay quota YouTube Data API của tính năng upload. Mục riêng tư, bị xóa, cần đăng nhập hoặc livestream đang phát có thể bị bỏ qua. Bấm **Cập nhật yt-dlp…** để cập nhật riêng công cụ trong AppData.
 
 ### Upload
 
 1. Mở [Releases](https://github.com/quoctran-2608/youtube-auto-uploader/releases/latest).
-2. Tải **youtube-auto-uploader-v0.11.2-windows-x64.zip** trong phần Assets. Đây là gói Windows có `.exe`; nút **Code → Download ZIP** chỉ tải mã nguồn.
+2. Tải **youtube-auto-uploader-v0.12.0-windows-x64.zip** trong phần Assets. Đây là gói Windows có `.exe`; nút **Code → Download ZIP** chỉ tải mã nguồn.
 3. Giải nén toàn bộ vào thư mục local, ví dụ `D:\YouTubeAutoUploader`. Không chạy ngay trong ZIP, không tách `.exe` khỏi thư mục `_internal`.
 4. Mở **YouTubeAutoUploader.exe**. Nếu cần upload, chủ kênh thiết lập OAuth trên máy này theo [SHARING.md](SHARING.md).
 5. Lần đầu mở **Cài đặt**: nhập email/tên playlist, nhập OAuth JSON rồi kết nối YouTube và xác nhận đúng kênh một lần.
@@ -143,7 +143,7 @@ Upload theo chunk 8 MiB bằng resumable upload, xử lý `308 Resume Incomplete
 
 ## Nâng cấp từ bản trước
 
-Tải bản Windows v0.11.2 và giải nén toàn bộ vào thư mục mới, mở `.exe` mới. Không cần chép token hoặc nhập lại credentials: app tiếp tục dùng dữ liệu ở `%LOCALAPPDATA%\YouTubeAutoUploader`. Lần đầu chuyển từ v0.2 có thể cần xác nhận kênh một lần để lưu chế độ ghi nhớ mới; các lần sau hoàn toàn tự khôi phục. Dữ liệu cá nhân chỉ nằm local, không nhúng vào gói phát hành.
+Tải bản Windows v0.12.0 và giải nén toàn bộ vào thư mục mới, mở `.exe` mới. Không cần chép token hoặc nhập lại credentials: app tiếp tục dùng dữ liệu ở `%LOCALAPPDATA%\YouTubeAutoUploader`. Lần đầu chuyển từ v0.2 có thể cần xác nhận kênh một lần để lưu chế độ ghi nhớ mới; các lần sau hoàn toàn tự khôi phục. Dữ liệu cá nhân chỉ nằm local, không nhúng vào gói phát hành.
 
 Hộp xác nhận áp dụng cho toàn bộ nhóm video đã chọn. Cài đặt kết nối không lặp lại khi token/kênh/playlist vẫn hợp lệ.
 
@@ -167,7 +167,7 @@ Không gửi thư mục này cho người khác; token DPAPI không dùng đư�
 .\.venv\Scripts\python.exe package_app.py
 ```
 
-- `build_windows.py`: gói Windows tại `dist/youtube-auto-uploader-v0.11.2-windows-x64.zip`, không kèm credentials/token/lịch sử/video.
+- `build_windows.py`: gói Windows tại `dist/youtube-auto-uploader-v0.12.0-windows-x64.zip`, không kèm credentials/token/lịch sử/video.
 - `package_app.py`: ZIP mã nguồn theo danh sách cho phép; báo cáo thiết lập cá nhân `SETUP_STATUS.md` không được publish.
 - `YouTubeAutoUploader.exe --self-check output.json`: kiểm tra offline runtime, Tkinter, SDK, DPAPI, SQLite và transport 308; không đăng nhập hoặc upload video.
 

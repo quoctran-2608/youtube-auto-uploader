@@ -1,10 +1,11 @@
-YOUTUBE AUTO UPLOADER v0.11.2 — WINDOWS
+YOUTUBE AUTO UPLOADER v0.12.0 — WINDOWS
 
-TẢI MP4: Giữ thư mục tools cạnh EXE. Mở Tải MP4… > dán link kênh hoặc
-playlist công khai > Quét danh sách > chọn thư mục và chất lượng > Tải tất cả…
-hoặc Tải mục chọn… Hàng đợi lưu qua lần đóng app, mở lại rồi bấm Tiếp tục.
-Xem video đang tải, tiến độ và số mục chờ trong Hàng đợi MP4. Nhấp đúp
-vào dòng lỗi để xem lý do. Mở Lịch sử tải để xem lại kết quả từng lượt.
+TẢI TỪ YOUTUBE: Giữ thư mục tools cạnh EXE. Mở Tải từ YouTube… > dán link
+video, playlist hoặc kênh > Quét danh sách > chọn thư mục và tích MP4, MP3, SRT.
+Bấm Tải tất cả…, Tải mục chọn… hoặc Bổ sung tệp thiếu… nếu đã có kho.
+Xem trạng thái từng định dạng trên bảng. Nhấp đúp để xem lỗi hoặc track phụ đề.
+Dùng Thử lại lỗi để chọn một định dạng. Hàng đợi lưu qua lần đóng app, mở lại
+rồi bấm Tiếp tục. Mở Lịch sử tải để xem lại kết quả từng lượt.
 Kiểm tra kho để tìm MP4 bị thiếu/hỏng. Lưu / đặt lịch… để kiểm tra video mới khi app mở.
 Dùng với video bạn được phép tải.
 

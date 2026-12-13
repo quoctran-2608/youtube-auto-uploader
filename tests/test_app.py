@@ -38,13 +38,15 @@ class StartupTests(unittest.TestCase):
             window = None
             release = threading.Event()
 
-            def work(job, process, tools, log, notify):
+            def work(job, process, tools, log, notify, selected):
                 notify(FIRST, 'preparing', None)
                 process.on_progress(FIRST, 'downloading', {'downloaded_bytes': 2, 'total_bytes': 8})
                 release.wait(5)
                 job['queue'][FIRST] = 'done'
                 job['queue'][SECOND] = 'failed'
                 job['errors'][SECOND] = 'Kết nối mạng bị ngắt.'
+                job['outputs'][FIRST]['mp4']['state'] = 'done'
+                job['outputs'][SECOND]['mp4']['state'] = 'failed'
                 window.job_store.record(job, FIRST, notify)
                 window.job_store.record(job, SECOND, notify)
                 return job
@@ -55,19 +57,19 @@ class StartupTests(unittest.TestCase):
                 window.catalog = example_catalog()
                 window.job = window.job_store.start(root, window.catalog, [FIRST, SECOND], 'Tối đa 1080p')
                 window.folder.set(root.as_posix())
-                self.assertEqual(window.table.set(FIRST, 'state'), 'Chờ tải')
+                self.assertEqual(window.table.set(FIRST, 'mp4'), 'Chờ tải')
                 with patch.object(window, 'tools', return_value={'yt-dlp': 'fixture'}), patch.object(window.job_store, 'run', side_effect=work):
                     window.resume()
-                    self.pump(app, lambda: window.table.set(FIRST, 'state') == 'Đang tải · 25%')
+                    self.pump(app, lambda: window.table.set(FIRST, 'mp4') == 'Đang tải · 25%')
                     self.assertIsNotNone(window.process)
                     self.assertIn('First', window.current.get())
-                    self.assertEqual(window.table.set(SECOND, 'state'), 'Chờ tải')
+                    self.assertEqual(window.table.set(SECOND, 'mp4'), 'Chờ tải')
                     window.show_history()
                     self.assertTrue(window.history_window.winfo_exists())
                     release.set()
                     self.pump(app, lambda: window.process is None)
-                self.assertEqual(window.table.set(FIRST, 'state'), 'Đã tải MP4')
-                self.assertEqual(window.table.set(SECOND, 'state'), 'Lỗi tải')
+                self.assertEqual(window.table.set(FIRST, 'mp4'), 'Đã tải')
+                self.assertEqual(window.table.set(SECOND, 'mp4'), 'Lỗi tải')
                 self.assertEqual(window.job_store.read()['errors'][SECOND], 'Kết nối mạng bị ngắt.')
                 window.filter.set('Cần kiểm tra')
                 self.assertEqual(window.table.get_children(), (SECOND,))

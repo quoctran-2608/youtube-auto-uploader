@@ -58,8 +58,11 @@ class MediaTests(unittest.TestCase):
                          'https://www.youtube.com/@channel/shorts')
         self.assertEqual(source_url('https://m.youtube.com/watch?v=abcdefghijk&list=PL0123456789'),
                          'https://www.youtube.com/playlist?list=PL0123456789')
+        for url in ('https://youtu.be/abcdefghijk', 'https://www.youtube.com/watch?v=abcdefghijk',
+                    'https://www.youtube.com/shorts/abcdefghijk'):
+            self.assertEqual(source_url(url), 'https://www.youtube.com/watch?v=abcdefghijk')
         for url in ('https://www.youtube.com@other.example/@channel', 'https://other.example/playlist?list=PL0123456789',
-                    'https://www.youtube.com/@channel/playlists', 'https://www.youtube.com/watch?v=abcdefghijk'):
+                    'https://www.youtube.com/@channel/playlists', 'https://www.youtube.com/watch?v=invalid'):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 source_url(url)
 
@@ -124,3 +127,21 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(events, [(key, 'downloading', progress), (key, 'processing', None)])
         self.assertEqual(result, (None, 'unavailable: ERROR: Video unavailable: removed by owner'))
         self.assertFalse(any(line.startswith('MP4') for line in logs))
+
+    def test_mp3_audio_only_uses_independent_command_and_staging(self):
+        process = MediaProcess()
+        process._lame_available = True
+        key = 'abcdefghijk'
+
+        def run(command, on_line, stop_when):
+            self.assertEqual(command[command.index('-f') + 1], 'bestaudio/best')
+            self.assertEqual(command[command.index('--audio-quality') + 1], '192K')
+            self.assertNotIn('--download-archive', command)
+            self.assertNotIn('--recode-video', command)
+            self.assertLess(command.index('--progress-template'), command.index('--'))
+            (Path(command[command.index('-P') + 1]) / (key + '.mp3')).write_bytes(b'fixture')
+            return 0
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(process, 'run', side_effect=run):
+            result = process.make_mp3(TOOLS, Path(temp), key, 192, None, lambda line: None, 0)
+            self.assertEqual(result.name, key + '.mp3')

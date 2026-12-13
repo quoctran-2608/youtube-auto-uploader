@@ -135,7 +135,7 @@ class UploaderApp(PreviewApp):
         self.transfer_samples = []
         super().__init__()
         self.folder.set(self.settings.data.get('last_folder', ''))
-        self.title('YouTube Auto Uploader · v0.11.2')
+        self.title('YouTube Auto Uploader · v0.12.0')
         self.geometry('1040x700')
         self.minsize(880, 620)
         self.protocol('WM_DELETE_WINDOW', self.close)
@@ -170,7 +170,7 @@ class UploaderApp(PreviewApp):
         self.action(header, 'Hàng đợi', self.show_queue, side='right')
         self.upload_issues_button = self.action(header, 'Lỗi upload', self.show_upload_issues, side='right', padx=8)
         self.action(header, 'Sắp playlist video cũ…', self.organize_history, side='right', padx=8)
-        self.action(header, 'Tải MP4…', self.show_downloader, side='right')
+        self.action(header, 'Tải từ YouTube…', self.show_downloader, side='right')
         self.connection = tk.StringVar(value='Đang chuẩn bị kết nối…')
         ttk.Label(container, textvariable=self.connection, wraplength=960, foreground='#285b8d').pack(anchor='w', pady=(8, 3))
         self.playlist = tk.StringVar(value=self.playlist_title)
