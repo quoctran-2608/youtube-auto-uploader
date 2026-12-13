@@ -71,6 +71,20 @@ class StartupTests(unittest.TestCase):
                 self.assertEqual(window.table.set(FIRST, 'mp4'), 'Đã tải')
                 self.assertEqual(window.table.set(SECOND, 'mp4'), 'Lỗi tải')
                 self.assertEqual(window.job_store.read()['errors'][SECOND], 'Kết nối mạng bị ngắt.')
+                from media_library import DownloadLibrary
+                library = DownloadLibrary(root)
+                candidate = root / 'Tệp thử.mp4'
+                candidate.write_bytes(b'downloaded fixture')
+                library.register(FIRST, candidate)
+                library.materialize(window.catalog, FIRST)
+                target = library.places(window.catalog, FIRST)[0]
+                self.assertEqual(window.downloaded_locations(FIRST), [('MP4', target)])
+                self.assertEqual(window.downloaded_locations(SECOND), [])
+                with patch('download_window.subprocess.Popen') as explorer:
+                    window.reveal_download(target)
+                explorer.assert_called_once_with(['explorer.exe', '/select,', str(target)])
+                target.unlink()
+                self.assertTrue(window.downloaded_locations(FIRST))
                 window.filter.set('Cần kiểm tra')
                 self.assertEqual(window.table.get_children(), (SECOND,))
             finally:

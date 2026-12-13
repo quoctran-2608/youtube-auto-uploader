@@ -6,13 +6,14 @@ import os
 from pathlib import Path
 import queue
 import shutil
+import subprocess
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from media_download import APP_ROOT, MediaProcess, download_tool_paths, source_url, update_bundled_ytdlp
 from media_library import (BITRATES, FORMATS, MIB, QUALITIES, RESERVE, RETRYABLE, DownloadJob, DownloadLibrary,
-                           estimate_bytes, mp3_suffix, outputs_for, output_total)
+                           caption_suffix, estimate_bytes, mp3_suffix, outputs_for, output_total)
 from media_subtitles import language_code
 from storage import atomic_write, fingerprint
 
@@ -208,6 +209,8 @@ class DownloadWindow(tk.Toplevel):
         self.table.bind('<Button-3>', self.show_video_menu)
         self.video_menu = tk.Menu(self, tearoff=False)
         self.video_menu.add_command(label='Xem chi tiết', command=lambda: self.show_video(self.table.focus()))
+        self.location_menu = tk.Menu(self.video_menu, tearoff=False)
+        self.video_menu.add_cascade(label='Mở vị trí tệp', menu=self.location_menu)
         self.source_box.bind('<<ComboboxSelected>>', self.show_saved_source)
         if self.job:
             self.catalog = self.job['catalog']
@@ -642,10 +645,58 @@ class DownloadWindow(tk.Toplevel):
         key = self.table.identify_row(event.y)
         if key:
             self.table.focus(key)
+            self.location_menu.delete(0, 'end')
+            locations = self.downloaded_locations(key)
+            for label, path in locations:
+                self.location_menu.add_command(label=label, command=lambda path=path: self.reveal_download(path))
+            self.video_menu.entryconfigure('Mở vị trí tệp', state='normal' if locations else 'disabled')
             try:
                 self.video_menu.tk_popup(event.x_root, event.y_root)
             finally:
                 self.video_menu.grab_release()
+
+    def downloaded_locations(self, key):
+        folder = self.folder.get().strip()
+        if not folder or not Path(folder).is_dir():
+            return []
+        try:
+            library = DownloadLibrary(folder)
+            locations = []
+            for fmt, job in self.row_jobs.get(key, {}).items():
+                output = outputs_for(job, key)[fmt]
+                if fmt == 'srt':
+                    variants = [(f"SRT · {track['language']}" + (' · tự động' if track['source'] == 'asr' else ''),
+                                 caption_suffix(track)) for track in output.get('tracks', [])
+                                if track['state'] in SAVED_STATES]
+                elif output['state'] in SAVED_STATES:
+                    suffix = (library.video_suffix(key, job['quality']) if fmt == 'mp4'
+                              else mp3_suffix(job.get('bitrate', 128)))
+                    variants = [(fmt.upper(), suffix)]
+                else:
+                    continue
+                for label, suffix in variants:
+                    if library.status(key, suffix=suffix) != 'ready':
+                        continue
+                    locations_for_video = library.places(self.catalog, key, suffix)
+                    archived = library.file(key, suffix)
+                    path = next((path for path in locations_for_video if path.is_file() and path.samefile(archived)), archived)
+                    locations.append((label, path))
+            return locations
+        except (OSError, ValueError) as error:
+            self.status.set(f'Không đọc được vị trí tệp. {error}')
+            return []
+
+    def reveal_download(self, path):
+        if not path.is_file():
+            self.status.set('Tệp đã bị di chuyển hoặc xóa. Bấm Kiểm tra kho để cập nhật.')
+            return
+        try:
+            if os.name == 'nt':
+                subprocess.Popen(['explorer.exe', '/select,', str(path)])
+            else:
+                subprocess.Popen(['xdg-open', str(path.parent)])
+        except OSError as error:
+            self.status.set(f'Không mở được vị trí tệp. {error}')
 
     def show_video(self, key):
         if self.table.exists(key):
