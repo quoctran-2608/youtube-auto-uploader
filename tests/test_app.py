@@ -13,6 +13,74 @@ from storage import Settings, fingerprint
 
 @unittest.skipUnless(os.name == 'nt', 'Windows desktop app')
 class StartupTests(unittest.TestCase):
+    def test_new_install_shows_setup_only_when_opened(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with patch('app.local_directory', return_value=Path(temp)):
+                app = UploaderApp()
+            try:
+                self.pump(app, lambda: app.reconnect.winfo_manager() == 'pack')
+                self.assertEqual(app.settings_window.state(), 'withdrawn')
+                app.show_settings()
+                self.assertEqual(app.settings_window.state(), 'normal')
+            finally:
+                for identifier in app.tk.call('after', 'info'):
+                    app.after_cancel(identifier)
+                app.close()
+
+    def test_download_rows_update_before_worker_finishes(self):
+        import threading
+        from tests.test_media_library import FIRST, SECOND, example_catalog
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with patch('app.local_directory', return_value=root), patch.object(UploaderApp, 'startup'):
+                app = UploaderApp()
+            window = None
+            release = threading.Event()
+
+            def work(job, process, tools, log, notify):
+                notify(FIRST, 'preparing', None)
+                process.on_progress(FIRST, 'downloading', {'downloaded_bytes': 2, 'total_bytes': 8})
+                release.wait(5)
+                job['queue'][FIRST] = 'done'
+                job['queue'][SECOND] = 'failed'
+                job['errors'][SECOND] = 'Kết nối mạng bị ngắt.'
+                window.job_store.record(job, FIRST, notify)
+                window.job_store.record(job, SECOND, notify)
+                return job
+
+            try:
+                app.show_downloader()
+                window = app.download_window
+                window.catalog = example_catalog()
+                window.job = window.job_store.start(root, window.catalog, [FIRST, SECOND], 'Tối đa 1080p')
+                window.folder.set(root.as_posix())
+                self.assertEqual(window.table.set(FIRST, 'state'), 'Chờ tải')
+                with patch.object(window, 'tools', return_value={'yt-dlp': 'fixture'}), patch.object(window.job_store, 'run', side_effect=work):
+                    window.resume()
+                    self.pump(app, lambda: window.table.set(FIRST, 'state') == 'Đang tải · 25%')
+                    self.assertIsNotNone(window.process)
+                    self.assertIn('First', window.current.get())
+                    self.assertEqual(window.table.set(SECOND, 'state'), 'Chờ tải')
+                    window.show_history()
+                    self.assertTrue(window.history_window.winfo_exists())
+                    release.set()
+                    self.pump(app, lambda: window.process is None)
+                self.assertEqual(window.table.set(FIRST, 'state'), 'Đã tải MP4')
+                self.assertEqual(window.table.set(SECOND, 'state'), 'Lỗi tải')
+                self.assertEqual(window.job_store.read()['errors'][SECOND], 'Kết nối mạng bị ngắt.')
+                window.filter.set('Cần kiểm tra')
+                self.assertEqual(window.table.get_children(), (SECOND,))
+            finally:
+                release.set()
+                if window and window.process:
+                    self.pump(app, lambda: window.process is None)
+                if window:
+                    window.destroy()
+                for identifier in app.tk.call('after', 'info'):
+                    app.after_cancel(identifier)
+                app.close()
+
     def test_connect_quota_wait_persists_and_retries_silently(self):
         from datetime import datetime, timedelta, timezone
         from types import SimpleNamespace

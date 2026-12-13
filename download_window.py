@@ -2,6 +2,7 @@
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import queue
 import shutil
@@ -11,7 +12,43 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from media_download import APP_ROOT, MediaProcess, download_tool_paths, source_url, update_bundled_ytdlp
 from media_library import DownloadJob, DownloadLibrary, QUALITIES, MIB, RESERVE, estimate_bytes
-from storage import atomic_write
+from storage import atomic_write, fingerprint
+
+
+STATES = {
+    '': 'Chưa xếp hàng', 'pending': 'Chờ tải', 'preparing': 'Đang chuẩn bị',
+    'downloading': 'Đang tải', 'processing': 'Đang ghép MP4', 'verifying': 'Đang kiểm tra MP4',
+    'saving': 'Đang lưu', 'done': 'Đã tải MP4', 'existing': 'Có trong kho',
+    'failed': 'Lỗi tải', 'unavailable': 'Không khả dụng', 'cancelled': 'Đã hủy',
+    'paused': 'Đã tạm dừng', 'space': 'Chờ dọn ổ đĩa', 'interrupted': 'Chờ tiếp tục',
+    'missing': 'Thiếu tệp', 'damaged': 'Tệp đã thay đổi',
+}
+ACTIVE_STATES = ('preparing', 'downloading', 'processing', 'verifying', 'saving')
+SAVED_STATES = ('done', 'existing')
+ERROR_STATES = ('failed', 'unavailable', 'missing', 'damaged')
+FILTERS = {
+    'Tất cả': None, 'Đang xử lý': ACTIVE_STATES, 'Chờ / tạm dừng': ('pending', 'paused', 'space', 'interrupted'),
+    'Đã lưu': SAVED_STATES, 'Cần kiểm tra': ERROR_STATES, 'Đã hủy': ('cancelled',), 'Chưa xếp hàng': ('',),
+}
+
+
+def job_state(job, key):
+    state = job['queue'][key]
+    if state == 'pending':
+        return 'cancelled' if job['cancelled'] else job.get('pause_reason') or state
+    return state
+
+
+def job_summary(job, active=False):
+    counts = Counter(job['queue'].values())
+    finished = sum(counts[state] for state in (*SAVED_STATES, 'failed', 'unavailable'))
+    pending = 'đã hủy' if job['cancelled'] else 'đang chờ'
+    return (f"{finished}/{len(job['queue'])} đã xử lý · {counts['done']} tải mới · {counts['existing']} có trong kho"
+            f" · {counts['pending'] - int(active)} {pending} · {counts['failed']} lỗi · {counts['unavailable']} không khả dụng")
+
+
+def local_time(timestamp):
+    return datetime.fromisoformat(timestamp).astimezone().strftime('%d/%m/%Y %H:%M:%S') if timestamp else '—'
 
 
 class DownloadWindow(tk.Toplevel):
@@ -20,14 +57,20 @@ class DownloadWindow(tk.Toplevel):
         self.app = app
         self.title('Tải MP4 từ YouTube')
         self.geometry('1000x750')
-        self.minsize(680, 530)
+        self.minsize(760, 570)
         self.protocol('WM_DELETE_WINDOW', self.close)
         self.process = None
+        self.downloading = False
         self.events = queue.Queue()
         self.catalog = None
         self.audit_states = {}
         self.job_store = DownloadJob(app.local / 'download-job.json')
         self.job = self.job_store.read()
+        self.older_jobs = [job for job in self.job_store.saved_runs(self.job) if job is not self.job]
+        self.active = None
+        self.progress = {}
+        self.row_jobs = {}
+        self.history_window = None
         self.sources_path = app.local / 'download-sources.json'
         self.sources = json.loads(self.sources_path.read_text(encoding='utf-8')) if self.sources_path.exists() else {}
         self.url = tk.StringVar(value=app.settings.data.get('download_source', ''))
@@ -46,8 +89,10 @@ class DownloadWindow(tk.Toplevel):
         ttk.Label(panel, text='Thư mục lưu MP4').pack(anchor='w')
         folder_bar = ttk.Frame(panel)
         folder_bar.pack(fill='x', pady=(4, 9))
-        ttk.Entry(folder_bar, textvariable=self.folder).pack(side='left', fill='x', expand=True)
-        ttk.Button(folder_bar, text='Chọn thư mục…', command=self.choose_folder).pack(side='left', padx=(8, 0))
+        self.folder_box = ttk.Entry(folder_bar, textvariable=self.folder)
+        self.folder_box.pack(side='left', fill='x', expand=True)
+        self.folder_button = ttk.Button(folder_bar, text='Chọn thư mục…', command=self.choose_folder)
+        self.folder_button.pack(side='left', padx=(8, 0))
         actions = ttk.Frame(panel)
         actions.pack(fill='x')
         self.scan_button = ttk.Button(actions, text='Quét danh sách', command=self.scan)
@@ -67,6 +112,23 @@ class DownloadWindow(tk.Toplevel):
         self.update_button = ttk.Button(queue_actions, text='Cập nhật yt-dlp…', command=self.update_engine)
         for button in (self.resume_button, self.retry_button, self.cancel_button, self.audit_button, self.update_button):
             button.pack(side='left', padx=(0, 7))
+        ttk.Button(queue_actions, text='Lịch sử tải', command=self.show_history).pack(side='right')
+
+        activity = ttk.LabelFrame(panel, text='Hàng đợi MP4', padding=(8, 5))
+        activity.pack(fill='x', pady=(9, 0))
+        self.totals = tk.StringVar(value='Chưa có lượt tải.')
+        self.current = tk.StringVar()
+        self.metrics = tk.StringVar()
+        ttk.Label(activity, textvariable=self.totals, wraplength=620).pack(anchor='w')
+        self.current_frame = ttk.Frame(activity)
+        self.current_frame.pack(fill='x', pady=(3, 0))
+        self.follow_button = ttk.Button(self.current_frame, text='Đến video đang tải', command=self.follow_active)
+        self.follow_button.pack(side='right', padx=(6, 0))
+        ttk.Label(self.current_frame, textvariable=self.current, wraplength=460).pack(side='left', fill='x', expand=True)
+        self.transfer = ttk.Frame(activity)
+        self.progress_bar = ttk.Progressbar(self.transfer, length=145, mode='determinate', maximum=100)
+        ttk.Label(self.transfer, textvariable=self.metrics, wraplength=620).pack(side='left', padx=(0, 8))
+        self.progress_bar.pack(side='left', fill='x', expand=True)
         ttk.Label(panel, textvariable=self.summary, wraplength=780).pack(fill='x', pady=(10, 5))
         self.search = tk.StringVar()
         self.filter = tk.StringVar(value='Tất cả')
@@ -75,29 +137,35 @@ class DownloadWindow(tk.Toplevel):
         filters.pack(fill='x', pady=(0, 5))
         ttk.Label(filters, text='Tìm theo tên hoặc ID').pack(side='left')
         ttk.Entry(filters, textvariable=self.search).pack(side='left', fill='x', expand=True, padx=6)
-        ttk.Combobox(filters, textvariable=self.filter, values=('Tất cả', 'Còn thiếu', 'Đã lưu', 'Lỗi'),
-                     state='readonly', width=14).pack(side='left')
+        ttk.Combobox(filters, textvariable=self.filter, values=list(FILTERS),
+                     state='readonly', width=17).pack(side='left')
         ttk.Combobox(filters, textvariable=self.sort, values=('Thứ tự nguồn', 'Tên A–Z'),
                      state='readonly', width=16).pack(side='left', padx=(6, 0))
         list_frame = ttk.Frame(panel)
         list_frame.pack(fill='both', expand=True)
         self.table = ttk.Treeview(list_frame, columns=('order', 'title', 'id', 'state'), show='headings', height=8)
         self.table.heading('order', text='STT')
-        self.table.heading('title', text='Video đã quét')
+        self.table.heading('title', text='Video')
         self.table.heading('id', text='Video ID')
         self.table.heading('state', text='Trạng thái')
         self.table.column('order', width=50, stretch=False)
         self.table.column('id', width=120, stretch=False)
-        self.table.column('state', width=130, stretch=False)
+        self.table.column('state', width=160, stretch=False)
+        self.table.tag_configure('active', foreground='#1855a0')
+        self.table.tag_configure('saved', foreground='#187443')
+        self.table.tag_configure('waiting', foreground='#8d5908')
+        self.table.tag_configure('error', foreground='#a82324')
         table_scroll = ttk.Scrollbar(list_frame, orient='vertical', command=self.table.yview)
         self.table.configure(yscrollcommand=table_scroll.set)
         table_scroll.pack(side='right', fill='y')
         self.table.pack(side='left', fill='both', expand=True)
-        ttk.Label(panel, textvariable=self.status, wraplength=780).pack(fill='x', pady=(9, 5))
-        log_frame = ttk.Frame(panel)
-        log_frame.pack(fill='x')
-        self.log = tk.Text(log_frame, height=7, wrap='word', state='disabled')
-        log_scroll = ttk.Scrollbar(log_frame, orient='vertical', command=self.log.yview)
+        footer = ttk.Frame(panel)
+        footer.pack(fill='x', pady=(7, 0))
+        ttk.Button(footer, text='Nhật ký kỹ thuật', command=self.toggle_log).pack(side='right', padx=(6, 0))
+        ttk.Label(footer, textvariable=self.status, wraplength=510).pack(side='left', fill='x', expand=True)
+        self.log_frame = ttk.Frame(panel)
+        self.log = tk.Text(self.log_frame, height=6, wrap='word', state='disabled')
+        log_scroll = ttk.Scrollbar(self.log_frame, orient='vertical', command=self.log.yview)
         self.log.configure(yscrollcommand=log_scroll.set)
         log_scroll.pack(side='right', fill='y')
         self.log.pack(side='left', fill='both', expand=True)
@@ -106,7 +174,11 @@ class DownloadWindow(tk.Toplevel):
         for variable in (self.search, self.filter, self.sort):
             variable.trace_add('write', lambda *_: self.render())
         self.table.bind('<<TreeviewSelect>>', lambda event: self.update_buttons())
-        self.table.bind('<Double-1>', self.show_download_error)
+        self.table.bind('<Double-1>', self.show_video_details)
+        self.table.bind('<Return>', self.show_video_details)
+        self.table.bind('<Button-3>', self.show_video_menu)
+        self.video_menu = tk.Menu(self, tearoff=False)
+        self.video_menu.add_command(label='Xem chi tiết', command=lambda: self.show_video(self.table.focus()))
         self.source_box.bind('<<ComboboxSelected>>', self.show_saved_source)
         if self.job:
             self.catalog = self.job['catalog']
@@ -114,13 +186,16 @@ class DownloadWindow(tk.Toplevel):
             self.folder.set(self.job['folder'])
             self.quality.set(self.job['quality'])
             self.render()
-            self.show_job(self.job)
+            self.show_job_status(self.job)
+        self.update_activity()
         self.update_buttons()
         self.drain_timer = self.after(100, self.drain)
         self.schedule_timer = self.after(15000, self.check_schedule)
 
     def update_buttons(self):
         busy = self.process is not None
+        for control in (self.folder_box, self.folder_button, self.source_box):
+            control.configure(state='disabled' if busy else 'normal')
         self.update_button.configure(state='disabled' if busy else 'normal')
         self.audit_button.configure(state='disabled' if busy else 'normal')
         self.scan_button.configure(state='disabled' if busy else 'normal')
@@ -139,15 +214,20 @@ class DownloadWindow(tk.Toplevel):
         self.selected_button.configure(state='normal' if can_start and self.table.selection() else 'disabled')
         self.stop_button.configure(state='normal' if busy and not self.process.cancelled.is_set() else 'disabled')
 
+    def toggle_log(self):
+        if self.log_frame.winfo_manager():
+            self.log_frame.pack_forget()
+        else:
+            self.log_frame.pack(fill='x', pady=(4, 0))
+
     def choose_folder(self):
         folder = filedialog.askdirectory(title='Chọn thư mục đích cho MP4', initialdir=self.folder.get() or None, parent=self)
         if folder:
             self.folder.set(folder)
 
     def clear_audit(self):
-        if self.audit_states:
-            self.audit_states = {}
-            self.render()
+        self.audit_states = {}
+        self.render()
 
     def tools(self):
         tools = download_tool_paths(self.app.local)
@@ -157,10 +237,13 @@ class DownloadWindow(tk.Toplevel):
             return None
         return tools
 
-    def run(self, status, work, done):
+    def run(self, status, work, done, download=False):
         if self.process:
             return
         process = self.process = MediaProcess()
+        self.downloading = download
+        if download:
+            process.on_progress = lambda key, state, detail: self.events.put(('progress', key, state, detail))
         self.status.set(status)
         self.update_buttons()
 
@@ -185,12 +268,23 @@ class DownloadWindow(tk.Toplevel):
             if event[0] == 'line':
                 lines.append(event[1])
                 continue
+            if event[0] == 'progress':
+                self.on_progress(*event[1:])
+                continue
             self.process = None
+            self.downloading = False
             self.update_buttons()
             if event[0] == 'done':
                 event[1](event[2], event[3])
             else:
-                self.status.set('Không hoàn tất. Xem chi tiết bên dưới.')
+                if self.job:
+                    self.job = self.job_store.read()
+                self.active = None
+                self.progress = {}
+                self.update_activity()
+                self.render()
+                self.update_buttons()
+                self.status.set(f'Không hoàn tất. {event[1]}')
                 lines.append(event[1])
         if lines:
             self.log.configure(state='normal')
@@ -215,7 +309,7 @@ class DownloadWindow(tk.Toplevel):
             elif cancelled:
                 self.status.set('Đã dừng cập nhật yt-dlp.')
             else:
-                self.status.set('Cập nhật chưa hoàn tất. Xem nhật ký bên dưới.')
+                self.status.set('Cập nhật chưa hoàn tất. Mở Nhật ký kỹ thuật để xem chi tiết.')
 
         self.run('Đang kiểm tra cập nhật yt-dlp…',
                  lambda process, log: update_bundled_ytdlp(process, local, engine, log), done)
@@ -259,41 +353,264 @@ class DownloadWindow(tk.Toplevel):
 
     def render(self):
         selection = self.table.selection()
+        position, _ = self.table.yview()
         self.table.delete(*self.table.get_children())
         if not self.catalog:
             return
-        same_source = (self.job and self.job['catalog']['source'] == self.catalog['source'] and
-                       self.job['folder'] == self.folder.get().strip())
-        states = self.job['queue'] if same_source else {}
-        names = {'pending': 'Chờ tải', 'done': 'Đã lưu', 'existing': 'Có trong kho', 'failed': 'Lỗi',
-                 'unavailable': 'Không khả dụng'}
-        selected_filter = self.filter.get()
+        self.row_jobs = {}
+        folder = os.path.normcase(os.path.abspath(self.folder.get().strip()))
+        for job in ([self.job] if self.job else []) + self.older_jobs:
+            if job['catalog']['source'] == self.catalog['source'] and os.path.normcase(os.path.abspath(job['folder'])) == folder:
+                for key in job['queue']:
+                    self.row_jobs.setdefault(key, job)
+        allowed = FILTERS[self.filter.get()]
         needle = self.search.get().strip().casefold()
         items = list(enumerate(self.catalog['videos'].items(), 1))
         if self.sort.get() == 'Tên A–Z':
             items.sort(key=lambda item: item[1][1]['title'].casefold())
         for position, (key, video) in items:
-            state = self.audit_states.get(key, states.get(key, ''))
+            state = self.row_state(key)
             if needle and needle not in f"{video['title']} {key}".casefold():
                 continue
-            if selected_filter == 'Còn thiếu' and state in ('done', 'existing'):
+            if allowed is not None and state not in allowed:
                 continue
-            if selected_filter == 'Đã lưu' and state not in ('done', 'existing'):
-                continue
-            if selected_filter == 'Lỗi' and state not in ('failed', 'unavailable'):
-                continue
-            self.table.insert('', 'end', iid=key, values=(position, video['title'], key, names.get(state, 'Chưa kiểm tra')))
+            self.table.insert('', 'end', iid=key, values=(position, video['title'], key, ''))
+            self.paint_row(key, state)
         self.table.selection_set([key for key in selection if self.table.exists(key)])
+        self.table.yview_moveto(position)
         self.summary.set(f"{self.catalog['channel']} · {len(items)} video · {len(self.catalog['playlists'])} playlist"
                          f" · {len(self.catalog['unavailable'])} mục không khả dụng khi quét")
 
-    def show_download_error(self, event):
+    def row_state(self, key):
+        job = self.row_jobs.get(key)
+        if self.active and self.active[0] == key and job is self.job:
+            return self.active[1]
+        return self.audit_states.get(key, job_state(job, key) if job else '')
+
+    def paint_row(self, key, state):
+        label = STATES[state]
+        if state == 'downloading' and (percent := self.transfer_percent()) is not None:
+            label += f' · {percent:.0f}%'
+        tag = ('active' if state in ACTIVE_STATES else 'saved' if state in SAVED_STATES else
+               'error' if state in ERROR_STATES else 'waiting' if state in FILTERS['Chờ / tạm dừng'] else '')
+        self.table.set(key, 'state', label)
+        self.table.item(key, tags=(tag,) if tag else ())
+
+    def transfer_percent(self):
+        total = self.progress.get('total_bytes') or self.progress.get('total_bytes_estimate')
+        downloaded = self.progress.get('downloaded_bytes')
+        if isinstance(total, (int, float)) and total > 0 and isinstance(downloaded, (int, float)):
+            return min(100, max(0, downloaded * 100 / total))
+        return None
+
+    def update_activity(self):
+        if self.job:
+            self.totals.set(job_summary(self.job, self.active is not None))
+        if not self.active:
+            self.current_frame.pack_forget()
+            self.transfer.pack_forget()
+            return
+        key, state = self.active
+        self.current.set(f"{STATES[state]} · {self.job['catalog']['videos'][key]['title']}")
+        if not self.current_frame.winfo_manager():
+            self.current_frame.pack(fill='x', pady=(3, 0))
+        if state != 'downloading':
+            self.transfer.pack_forget()
+            return
+        percent = self.transfer_percent()
+        downloaded = self.progress.get('downloaded_bytes')
+        total = self.progress.get('total_bytes') or self.progress.get('total_bytes_estimate')
+        speed = self.progress.get('speed')
+        eta = self.progress.get('eta')
+        metrics = [f'Tiến độ luồng {percent:.0f}%' if percent is not None else 'Tiến độ luồng']
+        if isinstance(downloaded, (int, float)):
+            size = f'{downloaded / MIB:.1f}' if not isinstance(total, (int, float)) else f'{downloaded / MIB:.1f}/{total / MIB:.1f}'
+            metrics.append(f'{size} MB')
+        if isinstance(speed, (int, float)) and speed > 0:
+            metrics.append(f'{speed / MIB:.2f} MB/s')
+        if isinstance(eta, (int, float)) and eta >= 0:
+            minutes, seconds = divmod(int(eta), 60)
+            metrics.append(f'Còn khoảng {minutes:02d}:{seconds:02d}')
+        self.metrics.set(' · '.join(metrics))
+        self.progress_bar.configure(value=percent or 0)
+        if not self.transfer.winfo_manager():
+            self.transfer.pack(fill='x', pady=(3, 0))
+
+    def on_progress(self, key, state, detail):
+        former = self.active
+        if state in ACTIVE_STATES:
+            self.active = key, state
+            self.progress = detail or {}
+        else:
+            self.active = None
+            self.progress = {}
+            self.job['queue'][key] = state
+            error, timestamp = detail
+            self.job.setdefault('finished', {})[key] = timestamp
+            if error:
+                self.job['errors'][key] = error
+            else:
+                self.job['errors'].pop(key, None)
+        if former != self.active or not self.active:
+            self.update_activity()
+            if self.filter.get() != 'Tất cả':
+                self.render()
+        elif state == 'downloading':
+            self.update_activity()
+        if self.table.exists(key):
+            self.paint_row(key, self.row_state(key))
+
+    def follow_active(self):
+        if not self.active:
+            return
+        key = self.active[0]
+        if not self.table.exists(key):
+            self.search.set('')
+            self.filter.set('Tất cả')
+        if self.table.exists(key):
+            self.table.selection_set(key)
+            self.table.focus(key)
+            self.table.see(key)
+
+    def video_detail(self, key, video, job, state):
+        lines = [video['title'], f'Video ID: {key}', STATES[state]]
+        if job:
+            lines.append(f"Thư mục lưu: {job['folder']}")
+            finished = job.get('finished', {}).get(key)
+            if finished:
+                lines.append(f'Kết quả lúc {local_time(finished)}')
+            error = job['errors'].get(key)
+            if error:
+                reason = error.removeprefix('unavailable: ')
+                if reason == 'unavailable':
+                    reason = 'YouTube báo video không khả dụng hoặc video không còn công khai.'
+                lines.extend(('', 'Lỗi gần nhất', reason))
+        return '\n'.join(lines)
+
+    def show_video_details(self, event):
+        key = self.table.focus() if event.keysym == 'Return' else self.table.identify_row(event.y)
+        if key:
+            self.show_video(key)
+
+    def show_video_menu(self, event):
         key = self.table.identify_row(event.y)
-        if self.job and key and key in self.job['errors']:
-            detail = self.job['errors'][key]
-            if detail == 'unavailable':
-                detail = 'YouTube báo video không khả dụng hoặc video không còn đáp ứng bộ lọc công khai.'
-            messagebox.showinfo('Chi tiết tải MP4', detail, parent=self)
+        if key:
+            self.table.focus(key)
+            try:
+                self.video_menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                self.video_menu.grab_release()
+
+    def show_video(self, key):
+        if self.table.exists(key):
+            messagebox.showinfo('Chi tiết tải MP4', self.video_detail(key, self.catalog['videos'][key],
+                                self.row_jobs.get(key), self.row_state(key)), parent=self)
+
+    def show_history(self):
+        if self.history_window and self.history_window.winfo_exists():
+            self.history_window.lift()
+            return
+        window = self.history_window = tk.Toplevel(self)
+        window.title('Lịch sử tải MP4')
+        window.geometry('920x620')
+        window.minsize(680, 460)
+        panel = ttk.Frame(window, padding=12)
+        panel.pack(fill='both', expand=True)
+        header = ttk.Frame(panel)
+        header.pack(fill='x', pady=(0, 5))
+        ttk.Label(header, text='Chọn lượt tải để xem kết quả từng video.').pack(side='left')
+        ttk.Button(header, text='Làm mới', command=lambda: refresh()).pack(side='right')
+        run_frame = ttk.Frame(panel)
+        run_frame.pack(fill='x')
+        runs = ttk.Treeview(run_frame, columns=('time', 'source', 'quality'), show='headings', height=5, selectmode='browse')
+        for column, label, width in (('time', 'Bắt đầu', 170), ('source', 'Kênh / playlist', 420),
+                                     ('quality', 'Chất lượng', 130)):
+            runs.heading(column, text=label)
+            runs.column(column, width=width, stretch=column == 'source')
+        run_scroll = ttk.Scrollbar(run_frame, orient='vertical', command=runs.yview)
+        runs.configure(yscrollcommand=run_scroll.set)
+        run_scroll.pack(side='right', fill='y')
+        runs.pack(side='left', fill='x', expand=True)
+        info = tk.StringVar(master=window)
+        ttk.Label(panel, textvariable=info, wraplength=650).pack(fill='x', pady=(7, 5))
+        frame = ttk.Frame(panel)
+        frame.pack(fill='both', expand=True)
+        videos = ttk.Treeview(frame, columns=('title', 'status', 'time'), show='headings', selectmode='browse')
+        for column, label, width in (('title', 'Video', 410), ('status', 'Trạng thái', 160), ('time', 'Kết quả lúc', 170)):
+            videos.heading(column, text=label)
+            videos.column(column, width=width, stretch=column == 'title')
+        scroll = ttk.Scrollbar(frame, orient='vertical', command=videos.yview)
+        videos.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right', fill='y')
+        videos.pack(side='left', fill='both', expand=True)
+        detail_frame = ttk.Frame(panel)
+        detail_frame.pack(fill='x', pady=(6, 0))
+        detail = tk.Text(detail_frame, wrap='word', height=6, state='disabled')
+        detail_scroll = ttk.Scrollbar(detail_frame, orient='vertical', command=detail.yview)
+        detail.configure(yscrollcommand=detail_scroll.set)
+        detail_scroll.pack(side='right', fill='y')
+        detail.pack(side='left', fill='both', expand=True)
+        snapshots = {}
+
+        def show_text(value):
+            detail.configure(state='normal')
+            detail.delete('1.0', 'end')
+            detail.insert('1.0', value)
+            detail.configure(state='disabled')
+
+        def selected_run():
+            return snapshots.get(runs.selection()[0]) if runs.selection() else None
+
+        def snapshot_state(job, key):
+            if self.downloading and job['id'] == self.job['id'] and job['queue'][key] == 'pending':
+                return self.active[1] if self.active and key == self.active[0] else 'pending'
+            return job_state(job, key)
+
+        def show_run(event=None):
+            previous = videos.selection()
+            videos.delete(*videos.get_children())
+            job = selected_run()
+            if not job:
+                info.set('Chưa có lượt tải.')
+                show_text('')
+                return
+            info.set(f"{job_summary(job)}\n{job['folder']}")
+            show_text('Chọn video để xem Video ID và chi tiết kết quả.')
+            for key in job['queue']:
+                videos.insert('', 'end', iid=key, values=(job['catalog']['videos'][key]['title'],
+                              STATES[snapshot_state(job, key)], local_time(job.get('finished', {}).get(key))))
+            if previous and videos.exists(previous[0]):
+                videos.selection_set(previous[0])
+                show_result()
+
+        def show_result(event=None):
+            job = selected_run()
+            if job and videos.selection():
+                key = videos.selection()[0]
+                show_text(self.video_detail(key, job['catalog']['videos'][key], job, snapshot_state(job, key)))
+
+        def refresh():
+            identifier = runs.selection()[0] if runs.selection() else ''
+            selected_video = videos.selection()[0] if videos.selection() else ''
+            jobs = ([self.job] if self.job else []) + self.older_jobs
+            snapshots.clear()
+            snapshots.update((job['id'], job) for job in jobs)
+            runs.delete(*runs.get_children())
+            for job in jobs:
+                catalog = job['catalog']
+                title = catalog['playlists'][0]['name'] if catalog['source'].split('?')[0].endswith('/playlist') and catalog['playlists'] else catalog['channel']
+                runs.insert('', 'end', iid=job['id'], values=(local_time(job['created_at']), title, job['quality']))
+            if jobs:
+                runs.selection_set(identifier if identifier in snapshots else jobs[0]['id'])
+            show_run()
+            if selected_video and videos.exists(selected_video):
+                videos.selection_set(selected_video)
+                videos.see(selected_video)
+                show_result()
+
+        runs.bind('<<TreeviewSelect>>', show_run)
+        videos.bind('<<TreeviewSelect>>', show_result)
+        refresh()
 
     def download(self, only_selected=False):
         if self.process or not self.catalog or self.job and not self.job['cancelled'] and 'pending' in self.job['queue'].values():
@@ -325,13 +642,21 @@ class DownloadWindow(tk.Toplevel):
         self.app.settings.data.update(download_source=self.catalog['source'], download_folder=str(folder), download_quality=quality)
         self.app.settings.save()
         self.job = self.job_store.start(folder, self.catalog, ids, quality)
+        self.older_jobs = [job for job in self.job_store.saved_runs(self.job) if job is not self.job]
         self.resume()
 
-    def show_job(self, job):
-        counts = Counter(job['queue'].values())
-        prefix = 'Đã hủy phần còn lại. ' if job['cancelled'] else ''
-        self.status.set(prefix + f"{counts['done']} MP4 mới · {counts['existing']} có trong kho · {counts['pending']} còn chờ "
-                        f"· {counts['failed']} lỗi · {counts['unavailable']} không khả dụng khi tải.")
+    def show_job_status(self, job):
+        states = job['queue'].values()
+        if job['cancelled']:
+            self.status.set('Đã hủy các mục còn chờ. Xem kết quả trong Lịch sử tải.')
+        elif 'pending' in states:
+            reason = job.get('pause_reason')
+            self.status.set('Ổ đĩa sắp đầy. Dọn chỗ trống rồi bấm Tiếp tục.' if reason == 'space' else
+                            'Còn video chờ tải. Bấm Tiếp tục để chạy phần còn lại.')
+        elif any(state in ('failed', 'unavailable') for state in states):
+            self.status.set('Đã chạy hết hàng đợi. Chọn Cần kiểm tra và nhấp đúp vào video để xem lý do.')
+        else:
+            self.status.set('Đã hoàn tất hàng đợi. Kết quả được lưu trong Lịch sử tải.')
 
     def resume(self):
         if self.process or not self.job or self.job['cancelled']:
@@ -340,15 +665,29 @@ class DownloadWindow(tk.Toplevel):
         if not tools:
             return
         job = self.job_store.read()
+        self.job = job
+        self.catalog = job['catalog']
+        self.url.set(self.catalog['source'])
+        self.quality.set(job['quality'])
+        self.folder.set(job['folder'])
+        job['pause_reason'] = ''
+        self.audit_states = {}
+        self.render()
+        self.update_activity()
 
         def done(result, cancelled):
             self.job = result
-            self.audit_states = {}
-            self.show_job(result)
+            self.active = None
+            self.progress = {}
+            self.update_activity()
+            self.show_job_status(result)
             self.render()
             self.update_buttons()
 
-        self.run('Đang xử lý hàng đợi MP4…', lambda process, log: self.job_store.run(job, process, tools, log), done)
+        def work(process, log):
+            return self.job_store.run(self.job_store.read(), process, tools, log, process.on_progress)
+
+        self.run('Đang xử lý hàng đợi MP4. Nhấp đúp video để xem chi tiết.', work, done, download=True)
 
     def retry(self):
         if self.process or not self.job or self.job['cancelled']:
@@ -356,6 +695,7 @@ class DownloadWindow(tk.Toplevel):
         for key, state in self.job['queue'].items():
             if state in ('failed', 'unavailable'):
                 self.job['queue'][key] = 'pending'
+                self.job.get('finished', {}).pop(key, None)
         self.job_store.save(self.job)
         self.resume()
 
@@ -365,7 +705,9 @@ class DownloadWindow(tk.Toplevel):
         if messagebox.askyesno('Hủy phần còn lại', 'Bỏ phần còn chờ của hàng đợi này? Các tệp trên đĩa được giữ.', parent=self):
             self.job['cancelled'] = True
             self.job_store.save(self.job)
-            self.show_job(self.job)
+            self.update_activity()
+            self.show_job_status(self.job)
+            self.render()
             self.update_buttons()
 
     def audit(self):
@@ -384,19 +726,19 @@ class DownloadWindow(tk.Toplevel):
                     break
                 state = library.status(key, verify=True)
                 counts[state] += 1
-                statuses[key] = 'existing' if state == 'ready' else 'failed' if state == 'damaged' else ''
+                statuses[key] = 'existing' if state == 'ready' else 'damaged' if state == 'damaged' else 'missing'
                 if state != 'ready':
                     log(f'{key}: ' + ('tệp thiếu hoặc đã di chuyển' if state == 'missing' else 'tệp đã thay đổi hoặc hư hỏng'))
                 elif catalog and key in catalog['videos']:
                     for place in library.places(catalog, key):
                         if not place.is_file():
                             counts['missing_view'] += 1
-                            statuses[key] = ''
+                            statuses[key] = 'missing'
                             log(f'Thiếu: {place}')
                         elif not place.samefile(library.file(key)) and (place.stat().st_size != library.records[key]['size']
                                                                         or fingerprint(place) != library.records[key]['sha256']):
                             counts['damaged_view'] += 1
-                            statuses[key] = 'failed'
+                            statuses[key] = 'damaged'
                             log(f'Tệp đã thay đổi: {place}')
             return counts, statuses
 
@@ -462,7 +804,7 @@ class DownloadWindow(tk.Toplevel):
 
     def close(self):
         if self.process:
-            self.status.set('Bấm Dừng và đợi tác vụ dừng trước khi đóng cửa sổ.')
+            self.status.set('Bấm Tạm dừng và đợi tác vụ dừng trước khi đóng cửa sổ.')
             return
         if any(source.get('hours') for source in self.sources.values()):
             self.withdraw()

@@ -147,6 +147,7 @@ def download_args(tools, folder, batch):
 class MediaProcess:
     def __init__(self):
         self.cancelled = threading.Event()
+        self.on_progress = lambda key, state, detail: None
 
     def run(self, command, on_line, stop_when=None):
         if self.cancelled.is_set():
@@ -216,7 +217,8 @@ class MediaProcess:
             batch.write_text(f'https://www.youtube.com/watch?v={key}\n', encoding='utf-8')
             args = download_args(tools, stage, batch) + ['--no-download-archive', '-o',
                     f'{key}.%(ext)s', '--no-quiet', '--progress-template',
-                    'download:%(progress._percent_str)s · %(progress._speed_str)s · %(progress._total_bytes_str)s · ETA %(progress._eta_str)s']
+                    'download:MP4PROGRESS:%(progress.{status,downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta})j',
+                    '--progress-template', 'postprocess:MP4PROCESS:%(progress.postprocessor)s']
             if height:
                 args += ['-f', f'bv*[height<={height}]+ba/b[height<={height}]']
             error = ''
@@ -232,6 +234,18 @@ class MediaProcess:
 
             def line(value):
                 nonlocal error
+                if value.startswith('MP4PROGRESS:'):
+                    try:
+                        progress = json.loads(value[len('MP4PROGRESS:'):])
+                    except ValueError:
+                        return
+                    if isinstance(progress, dict):
+                        self.on_progress(key, 'downloading', progress)
+                    return
+                if value.startswith('MP4PROCESS:'):
+                    if value[len('MP4PROCESS:'):].startswith(('Merger', 'VideoConvertor', 'VideoRemuxer', 'Fixup')):
+                        self.on_progress(key, 'processing', None)
+                    return
                 if value.startswith('ERROR:') or 'does not pass filter' in value or 'does not match filter' in value:
                     error = value
                 if value and not value.startswith(('MP4START:', 'MP4DONE:')):
@@ -247,7 +261,7 @@ class MediaProcess:
         if any(word in error.lower() for word in ('private video', 'video unavailable', 'has been removed',
                                                   'does not pass filter', 'does not match filter', 'members-only')):
             log(error)
-            return None, 'unavailable'
+            return None, f'unavailable: {error}'
         return None, error or 'yt-dlp chưa tạo được tệp MP4.'
 
     def verify_mp4(self, tools, path, expected_duration):

@@ -105,3 +105,22 @@ class MediaTests(unittest.TestCase):
             entries = {'abcdefghijk': 'Bài giảng', '0123456789A': 'Previous', '0123456789B': 'Unavailable'}
             with patch.object(process, 'run', side_effect=run):
                 self.assertEqual(process.download(TOOLS, folder, entries, lambda line: None), (1, 1, 1, 1))
+
+    def test_download_one_delivers_progress_and_keeps_unavailable_reason(self):
+        key = 'abcdefghijk'
+        progress = {'status': 'downloading', 'downloaded_bytes': 128, 'total_bytes': 256}
+        process = MediaProcess()
+        events, logs = [], []
+        process.on_progress = lambda *event: events.append(event)
+
+        def run(command, on_line, stop_when):
+            on_line('MP4PROGRESS:' + json.dumps(progress))
+            on_line('MP4PROCESS:Merger')
+            on_line('ERROR: Video unavailable: removed by owner')
+            return 1
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(process, 'run', side_effect=run):
+            result = process.download_one(TOOLS, Path(temp), key, 720, logs.append, 0)
+        self.assertEqual(events, [(key, 'downloading', progress), (key, 'processing', None)])
+        self.assertEqual(result, (None, 'unavailable: ERROR: Video unavailable: removed by owner'))
+        self.assertFalse(any(line.startswith('MP4') for line in logs))

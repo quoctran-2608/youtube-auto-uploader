@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 from media_download import LIST_ID, VIDEO_ID, scan_entries
 from storage import atomic_write, fingerprint
@@ -219,20 +220,49 @@ class DownloadJob:
     """One explicit job with a durable ordered list and per-video outcomes."""
     def __init__(self, path):
         self.path = Path(path)
+        self.history = self.path.with_name(self.path.stem + '-history')
 
     def read(self):
-        return json.loads(self.path.read_text(encoding='utf-8')) if self.path.exists() else None
+        if not self.path.exists():
+            return None
+        job = json.loads(self.path.read_text(encoding='utf-8'))
+        job.setdefault('id', 'legacy')
+        job.setdefault('created_at', datetime.fromtimestamp(self.path.stat().st_mtime, timezone.utc).isoformat())
+        return job
 
     def save(self, job):
         atomic_write(self.path, json.dumps(job, ensure_ascii=False).encode('utf-8'))
 
     def start(self, destination, catalog, ids, quality):
+        previous = self.read()
+        if previous:
+            self.history.mkdir(exist_ok=True)
+            atomic_write(self.history / f"{previous['id']}.json", json.dumps(previous, ensure_ascii=False).encode('utf-8'))
         job = dict(folder=str(destination), catalog=catalog, quality=quality,
-                   queue=dict.fromkeys(ids, 'pending'), errors={}, cancelled=False)
+                   queue=dict.fromkeys(ids, 'pending'), errors={}, finished={}, cancelled=False,
+                   id=uuid4().hex, created_at=datetime.now(timezone.utc).isoformat())
         self.save(job)
         return job
 
-    def run(self, job, process, tools, log):
+    def saved_runs(self, current):
+        runs = [current] if current else []
+        for path in self.history.glob('*.json'):
+            if current and path.stem == current['id']:
+                continue
+            runs.append(json.loads(path.read_text(encoding='utf-8')))
+        return sorted(runs, key=lambda job: job['created_at'], reverse=True)
+
+    def record(self, job, key, notify):
+        timestamp = datetime.now(timezone.utc).isoformat()
+        job.setdefault('finished', {})[key] = timestamp
+        self.save(job)
+        notify(key, job['queue'][key], (job['errors'].get(key, ''), timestamp))
+
+    def run(self, job, process, tools, log, notify=lambda key, state, detail: None):
+        if not Path(job['folder']).is_dir():
+            raise ValueError('Không tìm thấy thư mục lưu. Kiểm tra ổ đĩa rồi bấm Tiếp tục.')
+        job['pause_reason'] = 'interrupted'
+        self.save(job)
         library = DownloadLibrary(job['folder'])
         catalog = job['catalog']
         legacy = library.legacy_files()
@@ -242,6 +272,7 @@ class DownloadJob:
             if state != 'pending':
                 continue
             try:
+                notify(key, 'preparing', None)
                 log(f"Đang xử lý: {catalog['videos'][key]['title']}")
                 duration = catalog['videos'][key]['duration']
                 existing = library.status(key, verify=True) == 'ready'
@@ -264,10 +295,11 @@ class DownloadJob:
                     if process.cancelled.is_set():
                         break
                     if not candidate:
-                        job['queue'][key] = 'unavailable' if reason == 'unavailable' else 'failed'
+                        job['queue'][key] = 'unavailable' if reason.partition(':')[0] == 'unavailable' else 'failed'
                         job['errors'][key] = reason
-                        self.save(job)
+                        self.record(job, key, notify)
                         continue
+                    notify(key, 'verifying', None)
                     valid = process.verify_mp4(tools, candidate, duration)
                     if process.cancelled.is_set():
                         break
@@ -277,18 +309,24 @@ class DownloadJob:
                     library.register(key, candidate)
                 if process.cancelled.is_set():
                     break
+                notify(key, 'saving', None)
                 library.materialize(catalog, key)
                 job['queue'][key] = 'existing' if existing else 'done'
                 job['errors'].pop(key, None)
             except LowSpace:
+                job['pause_reason'] = 'space'
                 log('Tạm dừng vì không đủ chỗ trống. Dọn ổ đĩa rồi bấm Tiếp tục.')
                 break
             except (ValueError, OSError) as err:
                 if getattr(err, 'errno', None) == 28 or getattr(err, 'winerror', None) == 112:
+                    job['pause_reason'] = 'space'
                     log('Tạm dừng vì ổ đĩa đầy. Dọn ổ đĩa rồi bấm Tiếp tục.')
                     break
                 job['queue'][key] = 'failed'
                 job['errors'][key] = str(err)
                 log(f"✕ {key}: {err}")
-            self.save(job)
+            self.record(job, key, notify)
+        if job['pause_reason'] != 'space':
+            job['pause_reason'] = 'paused' if process.cancelled.is_set() and 'pending' in job['queue'].values() else ''
+        self.save(job)
         return job

@@ -135,7 +135,7 @@ class UploaderApp(PreviewApp):
         self.transfer_samples = []
         super().__init__()
         self.folder.set(self.settings.data.get('last_folder', ''))
-        self.title('YouTube Auto Uploader · v0.11.1')
+        self.title('YouTube Auto Uploader · v0.11.2')
         self.geometry('1040x700')
         self.minsize(880, 620)
         self.protocol('WM_DELETE_WINDOW', self.close)
@@ -289,7 +289,6 @@ class UploaderApp(PreviewApp):
         else:
             self.connection.set('Thiết lập lần đầu trong Cài đặt để bắt đầu.')
             self.reconnect.pack(anchor='w', pady=(0, 8), before=self.count)
-            self.show_settings()
             self.after(100, self.scan_saved_folder)
 
     def connection_quota_wait_until(self):

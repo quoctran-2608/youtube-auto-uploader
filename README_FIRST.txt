@@ -1,13 +1,15 @@
-YOUTUBE AUTO UPLOADER v0.11.1 — WINDOWS
+YOUTUBE AUTO UPLOADER v0.11.2 — WINDOWS
 
 TẢI MP4: Giữ thư mục tools cạnh EXE. Mở Tải MP4… > dán link kênh hoặc
 playlist công khai > Quét danh sách > chọn thư mục và chất lượng > Tải tất cả…
 hoặc Tải mục chọn… Hàng đợi lưu qua lần đóng app, mở lại rồi bấm Tiếp tục.
+Xem video đang tải, tiến độ và số mục chờ trong Hàng đợi MP4. Nhấp đúp
+vào dòng lỗi để xem lý do. Mở Lịch sử tải để xem lại kết quả từng lượt.
 Kiểm tra kho để tìm MP4 bị thiếu/hỏng. Lưu / đặt lịch… để kiểm tra video mới khi app mở.
 Dùng với video bạn được phép tải.
 
 1. Giải nén TOÀN BỘ ZIP, mở YouTubeAutoUploader.exe, giữ nguyên _internal.
-2. Lần đầu mở Cài đặt: nhập email Google và tên playlist, nhập OAuth JSON,
+2. Để upload lần đầu, bấm Cài đặt: nhập email Google và tên playlist, nhập OAuth JSON,
    kết nối YouTube, tự cấp quyền Google và xác nhận đúng kênh một lần.
 3. Chọn thư mục video. App quét luôn các thư mục con và nhớ thư mục, kênh, playlist và mặc định.
 4. Những lần sau chỉ MỞ APP: tự kết nối, kiểm tra kênh/playlist và quét lại thư mục.
