@@ -28,7 +28,7 @@ def build():
 
 def archive_windows(folder):
     # PyInstaller output is generated in its own directory; never copy AppData.
-    archive_path = ROOT / 'dist' / 'youtube-auto-uploader-v0.12.1-windows-x64.zip'
+    archive_path = ROOT / 'dist' / 'youtube-auto-uploader-v0.12.2-windows-x64.zip'
     with ZipFile(archive_path, 'w', ZIP_DEFLATED, compresslevel=3) as archive:
         for path in sorted(folder.rglob('*')):
             if path.is_file():

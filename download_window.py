@@ -8,6 +8,7 @@ import queue
 import shutil
 import subprocess
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
@@ -93,6 +94,8 @@ class DownloadWindow(tk.Toplevel):
         self.older_jobs = [job for job in self.job_store.saved_runs(self.job) if job is not self.job]
         self.active = None
         self.active_format = 'mp4'
+        self.shutdown_enabled = tk.BooleanVar(master=self, value=False)
+        self.shutdown_timer = None
         self.progress = {}
         self.row_jobs = {}
         self.history_window = None
@@ -150,6 +153,13 @@ class DownloadWindow(tk.Toplevel):
         self.current = tk.StringVar()
         self.metrics = tk.StringVar()
         ttk.Label(activity, textvariable=self.totals, wraplength=620).pack(anchor='w')
+        if os.name == 'nt':
+            ttk.Checkbutton(activity, text='Tắt máy khi tải xong', variable=self.shutdown_enabled,
+                            command=self.shutdown_option_changed).pack(anchor='w', pady=(4, 0))
+        self.shutdown_notice = ttk.Frame(activity)
+        self.shutdown_text = tk.StringVar(master=self)
+        ttk.Label(self.shutdown_notice, textvariable=self.shutdown_text).pack(side='left', padx=(0, 8))
+        ttk.Button(self.shutdown_notice, text='Hủy tắt máy', command=self.cancel_shutdown).pack(side='left')
         self.current_frame = ttk.Frame(activity)
         self.current_frame.pack(fill='x', pady=(3, 0))
         self.follow_button = ttk.Button(self.current_frame, text='Đến video đang tải', command=self.follow_active)
@@ -348,6 +358,8 @@ class DownloadWindow(tk.Toplevel):
     def run(self, status, work, done, download=False):
         if self.process:
             return
+        if self.shutdown_timer is not None:
+            self.cancel_shutdown()
         process = self.process = MediaProcess()
         self.downloading = download
         if download:
@@ -927,11 +939,49 @@ class DownloadWindow(tk.Toplevel):
             self.show_job_status(result)
             self.render()
             self.update_buttons()
+            self.finish_shutdown_option(result, cancelled)
 
         def work(process, log):
             return self.job_store.run(self.job_store.read(), process, tools, log, process.on_progress, selected)
 
         self.run('Đang xử lý hàng đợi. Nhấp đúp video để xem chi tiết.', work, done, download=True)
+
+    def shutdown_option_changed(self):
+        if not self.shutdown_enabled.get() and self.shutdown_timer is not None:
+            self.cancel_shutdown()
+
+    def finish_shutdown_option(self, job, cancelled):
+        if os.name != 'nt' or not self.shutdown_enabled.get() or cancelled or job['cancelled']:
+            return
+        states = tuple(job['queue'].values())
+        if not states or not all(state in SAVED_STATES for state in states):
+            return
+        self.shutdown_deadline = time.monotonic() + 60
+        self.shutdown_notice.pack(anchor='w', pady=(4, 0))
+        self.shutdown_tick()
+
+    def shutdown_tick(self):
+        seconds = max(0, int(self.shutdown_deadline - time.monotonic() + 0.999))
+        if seconds:
+            self.shutdown_text.set(f'Đã tải xong. Máy sẽ tắt sau {seconds} giây.')
+            self.shutdown_timer = self.after(250, self.shutdown_tick)
+            return
+        self.shutdown_timer = None
+        self.cancel_shutdown()
+        if self.process or self.app.busy:
+            self.status.set('Đã hủy tắt máy vì ứng dụng còn tác vụ đang chạy.')
+            return
+        try:
+            subprocess.Popen(['shutdown.exe', '/s', '/t', '0'], creationflags=subprocess.CREATE_NO_WINDOW)
+        except OSError as error:
+            self.status.set(f'Không thể tắt máy. {error}')
+
+    def cancel_shutdown(self):
+        if self.shutdown_timer is not None:
+            self.after_cancel(self.shutdown_timer)
+            self.shutdown_timer = None
+        self.shutdown_enabled.set(False)
+        self.shutdown_notice.pack_forget()
 
     def restore_options(self, job):
         self.quality.set(job['quality'])
@@ -1066,12 +1116,14 @@ class DownloadWindow(tk.Toplevel):
         if self.process:
             self.status.set('Bấm Tạm dừng và đợi tác vụ dừng trước khi đóng cửa sổ.')
             return
+        self.cancel_shutdown()
         if any(source.get('hours') for source in self.sources.values()):
             self.withdraw()
         else:
             self.destroy()
 
     def destroy(self):
+        self.cancel_shutdown()
         self.after_cancel(self.drain_timer)
         self.after_cancel(self.schedule_timer)
         super().destroy()

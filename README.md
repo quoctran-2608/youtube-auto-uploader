@@ -1,4 +1,4 @@
-# YouTube Auto Uploader — v0.12.1
+# YouTube Auto Uploader — v0.12.2
 
 Ứng dụng Windows để quét video, đọc metadata CSV và upload nhiều video tuần tự lên kênh YouTube của bạn. Mặc định: **Unlisted**, **Not made for kids**, playlist đã cấu hình. Không tự đặt lịch Public.
 
@@ -16,6 +16,8 @@
 
 **Hàng đợi tải** hiện định dạng đang chạy, kết quả riêng từng định dạng và tiến độ khi yt-dlp có số liệu. Bấm **Đến video đang tải** để tìm dòng tương ứng. Nhấp đúp một video để đọc kết quả từng định dạng và track phụ đề, hoặc lọc **Cần kiểm tra** để xem các mục cần xử lý.
 
+Trên Windows, tích **Tắt máy khi tải xong** trước hoặc trong lúc tải. Khi mọi tệp yêu cầu đã lưu hoặc có sẵn trong kho, app đếm ngược 60 giây. Bấm **Hủy tắt máy** để giữ máy chạy. Tùy chọn mặc định tắt khi mở lại cửa sổ tải.
+
 **Lịch sử tải** lưu từng lượt tải cùng thư mục, chất lượng và kết quả theo Video ID trên máy. Bạn có thể xem lại khi đổi thư mục hoặc mở lại ứng dụng. Khi nâng cấp, app giữ lượt đang lưu của bản cũ. Những lượt đã bị thay thế ở các bản trước không có dữ liệu để khôi phục.
 
 Tính năng tải dùng [yt-dlp](https://github.com/yt-dlp/yt-dlp) và không cần OAuth hay quota YouTube Data API của tính năng upload. Mục riêng tư, bị xóa, cần đăng nhập hoặc livestream đang phát có thể bị bỏ qua. Bấm **Cập nhật yt-dlp…** để cập nhật riêng công cụ trong AppData.
@@ -23,7 +25,7 @@ Tính năng tải dùng [yt-dlp](https://github.com/yt-dlp/yt-dlp) và không c�
 ### Upload
 
 1. Mở [Releases](https://github.com/quoctran-2608/youtube-auto-uploader/releases/latest).
-2. Tải **youtube-auto-uploader-v0.12.1-windows-x64.zip** trong phần Assets. Đây là gói Windows có `.exe`; nút **Code → Download ZIP** chỉ tải mã nguồn.
+2. Tải **youtube-auto-uploader-v0.12.2-windows-x64.zip** trong phần Assets. Đây là gói Windows có `.exe`; nút **Code → Download ZIP** chỉ tải mã nguồn.
 3. Giải nén toàn bộ vào thư mục local, ví dụ `D:\YouTubeAutoUploader`. Không chạy ngay trong ZIP, không tách `.exe` khỏi thư mục `_internal`.
 4. Mở **YouTubeAutoUploader.exe**. Nếu cần upload, chủ kênh thiết lập OAuth trên máy này theo [SHARING.md](SHARING.md).
 5. Lần đầu mở **Cài đặt**: nhập email/tên playlist, nhập OAuth JSON rồi kết nối YouTube và xác nhận đúng kênh một lần.
@@ -143,7 +145,7 @@ Upload theo chunk 8 MiB bằng resumable upload, xử lý `308 Resume Incomplete
 
 ## Nâng cấp từ bản trước
 
-Tải bản Windows v0.12.1 và giải nén toàn bộ vào thư mục mới, mở `.exe` mới. Không cần chép token hoặc nhập lại credentials: app tiếp tục dùng dữ liệu ở `%LOCALAPPDATA%\YouTubeAutoUploader`. Lần đầu chuyển từ v0.2 có thể cần xác nhận kênh một lần để lưu chế độ ghi nhớ mới; các lần sau hoàn toàn tự khôi phục. Dữ liệu cá nhân chỉ nằm local, không nhúng vào gói phát hành.
+Tải bản Windows v0.12.2 và giải nén toàn bộ vào thư mục mới, mở `.exe` mới. Không cần chép token hoặc nhập lại credentials: app tiếp tục dùng dữ liệu ở `%LOCALAPPDATA%\YouTubeAutoUploader`. Lần đầu chuyển từ v0.2 có thể cần xác nhận kênh một lần để lưu chế độ ghi nhớ mới; các lần sau hoàn toàn tự khôi phục. Dữ liệu cá nhân chỉ nằm local, không nhúng vào gói phát hành.
 
 Hộp xác nhận áp dụng cho toàn bộ nhóm video đã chọn. Cài đặt kết nối không lặp lại khi token/kênh/playlist vẫn hợp lệ.
 
@@ -167,7 +169,7 @@ Không gửi thư mục này cho người khác; token DPAPI không dùng đư�
 .\.venv\Scripts\python.exe package_app.py
 ```
 
-- `build_windows.py`: gói Windows tại `dist/youtube-auto-uploader-v0.12.1-windows-x64.zip`, không kèm credentials/token/lịch sử/video.
+- `build_windows.py`: gói Windows tại `dist/youtube-auto-uploader-v0.12.2-windows-x64.zip`, không kèm credentials/token/lịch sử/video.
 - `package_app.py`: ZIP mã nguồn theo danh sách cho phép; báo cáo thiết lập cá nhân `SETUP_STATUS.md` không được publish.
 - `YouTubeAutoUploader.exe --self-check output.json`: kiểm tra offline runtime, Tkinter, SDK, DPAPI, SQLite và transport 308; không đăng nhập hoặc upload video.
 

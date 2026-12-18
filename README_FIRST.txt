@@ -1,4 +1,4 @@
-YOUTUBE AUTO UPLOADER v0.12.1 — WINDOWS
+YOUTUBE AUTO UPLOADER v0.12.2 — WINDOWS
 
 TẢI TỪ YOUTUBE: Giữ thư mục tools cạnh EXE. Mở Tải từ YouTube… > dán link
 video, playlist hoặc kênh > Quét danh sách > chọn thư mục và tích MP4, MP3, SRT.
